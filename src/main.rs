@@ -1,124 +1,119 @@
-use std::char;
+pub mod ast;
+pub mod sexp;
+pub mod token;
 
-fn main() {
+use std::iter::Peekable;
+
+pub fn main() {
     println!("Hello, world!");
 }
-#[derive(Clone, Debug)]
-pub enum Token {
-    LRaren,
-    RParen,
-    Plus,
-    Minus,
-    Star,
-    Dash,
-    Number(i32),
+// #[derive(Clone, Debug)]
+// pub enum Expr {
+//     Op(Box<Op>),
+//     Number(i32),
+//     //TODO:支持多个参数
+//     Fncall(Box<Expr>, Vec<Expr>),
+//     //TODO 支持let语法
+// }
+// #[derive(Clone, Debug)]
+// pub enum Op {
+//     Plus,
+//     Minus,
+//     Mul,
+//     Div,
+// }
+// // TODO: 减少冗余代码
 
-    Unknow, //TODO:支持更多的token
-            // TODO:
-            // 1.支持多位数字
-            // 2.支持浮点数
-}
-fn lexer(input: &str) -> Vec<Token> {
-    let mut chars = input.chars().peekable();
-    let mut tokens = Vec::new();
-    while let Some(c) = chars.peek() {
-        match c {
-            '(' => {
-                tokens.push(Token::LRaren);
-                chars.next();
-            }
-            ')' => {
-                tokens.push(Token::RParen);
-                chars.next();
-            }
-            '+' => {
-                tokens.push(Token::Plus);
-                chars.next();
-            }
-            '-' => {
-                tokens.push(Token::Minus);
-                chars.next();
-            }
-            '*' => {
-                tokens.push(Token::Star);
-                chars.next();
-            }
-            '/' => {
-                tokens.push(Token::Dash);
-                chars.next();
-            }
-            '0'..'9' => {
-                let mut num_str = String::new();
-                while let Some(&ch) = chars.peek() {
-                    if ch.is_ascii_digit() {
-                        num_str.push(ch);
-                        chars.next();
-                    } else {
-                        break;
-                    }
-                }
-                tokens.push(Token::Number(num_str.parse().unwrap()));
-            }
-            c if c.is_whitespace() => {
-                chars.next();
-            }
-            _ => todo!(),
-        }
-    }
-    tokens
-}
-fn parse(tokens: Vec<Token>) -> (Token, Token, Token) {
-    (tokens[1].clone(), tokens[2].clone(), tokens[3].clone())
-}
-fn eval_expr(op: Token, arg1: Token, arg2: Token) -> Token {
-    match op {
-        Token::Plus => match (arg1, arg2) {
-            (Token::Number(a), Token::Number(b)) => Token::Number(a + b),
-            _ => panic!("unvalid number"),
-        },
-        Token::Minus => match (arg1, arg2) {
-            (Token::Number(a), Token::Number(b)) => Token::Number(a - b),
-            _ => panic!("unvalid number"),
-        },
-        Token::Star => match (arg1, arg2) {
-            (Token::Number(a), Token::Number(b)) => Token::Number(a * b),
-            _ => panic!("unvalid number"),
-        },
-        Token::Dash => match (arg1, arg2) {
-            (Token::Number(a), Token::Number(b)) => Token::Number(a / b),
-            _ => panic!("unvalid number"),
-        },
-        _ => panic!("Unsupported op"),
-    }
-}
-fn eval(input: &str) {
-    let tokens = lexer(input);
-    let (op, a, b) = parse(tokens);
-    let res = eval_expr(op, a, b);
-    println!("eval: {:?}", res);
-}
-#[cfg(test)]
-mod tests {
-    use crate::eval;
+// // TODO:完善parser,ASTNode
+// pub fn parse(tokens: &[Token]) -> Expr {
+//     parse_expr(&mut tokens.iter().peekable())
+// }
 
-    #[test]
-    fn test_plus() {
-        let input = "(+ 112 222)";
-        eval(input);
-    }
-    #[test]
-    fn test_minus() {
-        let input = "(- 112 222)";
-        eval(input);
-    }
-    #[test]
-    fn test_mul() {
-        let input = "(* 112 222)";
-        eval(input);
-    }
-    #[test]
-    fn test_div() {
-        let input = "(/ 112 222)";
-        eval(input);
-    }
-}
+// pub fn parse_expr<'a>(cursor: &mut Peekable<impl Iterator<Item = &'a Token>>) -> Expr {
+//     while let Some(t) = cursor.peek() {
+//         match t {
+//             Token::RParen => {
+//                 cursor.next();
+//             }
+//             Token::LRaren => {
+//                 cursor.next();
+//                 return parse_expr(cursor);
+//             }
+//             Token::Number(i) => {
+//                 cursor.next();
+//                 return Expr::Number(*i);
+//             }
+//             Token::Plus | Token::Minus | Token::Star | Token::Dash => {
+//                 return parse_op(cursor);
+//             }
+//             Token::Unknow => todo!(),
+//             _ => panic!("parser error"),
+//         }
+//     }
+//     todo!()
+// }
+
+// pub fn parse_op<'a>(cursor: &mut Peekable<impl Iterator<Item = &'a Token>>) -> Expr {
+//     if let Some(op) = cursor.next() {
+//         let op = match op {
+//             Token::Plus => Expr::Op(Box::new(Op::Plus)),
+//             Token::Minus => Expr::Op(Box::new(Op::Minus)),
+//             Token::Star => Expr::Op(Box::new(Op::Mul)),
+//             Token::Dash => Expr::Op(Box::new(Op::Div)),
+//             _ => todo!(),
+//         };
+//         let mut args = Vec::new();
+//         let exp1 = parse_expr(cursor);
+//         let exp2 = parse_expr(cursor);
+//         args.push(exp1);
+//         args.push(exp2);
+//         return Expr::Fncall(Box::new(op), args);
+//     }
+//     todo!()
+// }
+// pub fn eval_expr(expr: Expr) -> Expr {
+//     expr
+// }
+// pub fn eval(input: &str) {
+//     let tokens = lexer(input);
+//     let expr = parse(&tokens);
+//     let res = eval_expr(expr);
+//     println!("eval: {:?}", res);
+// }
+// #[cfg(test)]
+// mod tests {
+//     use crate::eval;
+
+//     #[test]
+//     pub fn test_plus() {
+//         let input = "(+ 112 222)";
+//         eval(input);
+//     }
+//     #[test]
+//     pub fn test_minus() {
+//         let input = "(- 112 222)";
+//         eval(input);
+//     }
+//     #[test]
+//     pub fn test_mul() {
+//         let input = "(* 112 222)";
+//         eval(input);
+//     }
+//     #[test]
+//     pub fn test_div() {
+//         let input = "(/ 112 222)";
+//         eval(input);
+//     }
+//     #[test]
+//     pub fn test_expr() {
+//         let inputs = [
+//             "(+ (+ 1 2) 3)",
+//             "(+ 12 (+ 1 2))",
+//             "(+ (+ 1 2) (+ 1 2 ))",
+//             "(+ (+ (+ 1 2) 2) (+ 1 2))",
+//         ];
+//         for input in inputs {
+//             eval(input);
+//         }
+//     }
+// }
