@@ -16,20 +16,16 @@ pub enum Atom {
 pub fn parse_sexpr(tokens: &[Token]) -> Vec<SExpr> {
     let mut iter = tokens.iter();
     let mut res = Vec::new();
-    loop {
-        let expr = if let Some(t) = iter.next() {
-            match t {
-                Token::LRaren => parse_list(&mut iter),
-                Token::Plus
-                | Token::Minus
-                | Token::Star
-                | Token::Dash
-                | Token::Identifier(_)
-                | Token::Number(_) => parse_atom(t),
-                _ => todo!(),
-            }
-        } else {
-            break;
+    while let Some(t) = iter.next() {
+        let expr = match t {
+            Token::LParen => parse_list(&mut iter),
+            Token::Plus
+            | Token::Minus
+            | Token::Star
+            | Token::Dash
+            | Token::Identifier(_)
+            | Token::Number(_) => parse_atom(t),
+            _ => todo!(),
         };
         res.push(expr);
     }
@@ -54,7 +50,7 @@ pub fn parse_list<'a>(it: &mut impl Iterator<Item = &'a Token>) -> SExpr {
     let mut v = Vec::new();
     while let Some(t) = it.next() {
         let s = match t {
-            Token::LRaren => parse_list(it),
+            Token::LParen => parse_list(it),
             Token::RParen => break,
             Token::Plus
             | Token::Minus

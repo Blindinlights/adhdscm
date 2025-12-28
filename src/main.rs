@@ -2,8 +2,6 @@ pub mod ast;
 pub mod sexp;
 pub mod token;
 
-use std::iter::Peekable;
-
 pub fn main() {
     println!("Hello, world!");
 }
@@ -35,7 +33,7 @@ pub fn main() {
 //             Token::RParen => {
 //                 cursor.next();
 //             }
-//             Token::LRaren => {
+//             Token::LParen => {
 //                 cursor.next();
 //                 return parse_expr(cursor);
 //             }
@@ -46,7 +44,7 @@ pub fn main() {
 //             Token::Plus | Token::Minus | Token::Star | Token::Dash => {
 //                 return parse_op(cursor);
 //             }
-//             Token::Unknow => todo!(),
+//             Token::Unknown => todo!(),
 //             _ => panic!("parser error"),
 //         }
 //     }

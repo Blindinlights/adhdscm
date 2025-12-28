@@ -58,7 +58,7 @@ pub fn parse_ast(sexpr: &SExpr) -> Expr {
                             }));
                         }
                         "define" => {
-                            let head = iter.next().expect("define no odentifier");
+                            let head = iter.next().expect("define no identifier");
                             match head {
                                 SExpr::Atom(atom) => {
                                     if let Atom::Symbol(s) = atom {
@@ -69,7 +69,7 @@ pub fn parse_ast(sexpr: &SExpr) -> Expr {
                                             value: body,
                                         }));
                                     } else {
-                                        panic!("expect id find number ")
+                                        panic!("expected identifier, found number")
                                     }
                                 }
                                 SExpr::List(sexprs) => {
@@ -80,7 +80,7 @@ pub fn parse_ast(sexpr: &SExpr) -> Expr {
                                     let args = lam_iter
                                         .map(|s| match s {
                                             SExpr::Atom(Atom::Symbol(s)) => s.clone(),
-                                            _ => panic!("no lambda argment id"),
+                                            _ => panic!("no lambda argument id"),
                                         })
                                         .collect();
                                     let body = iter.next().map(parse_ast).expect("no lambda body");

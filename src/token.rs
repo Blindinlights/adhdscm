@@ -1,6 +1,6 @@
 #[derive(Clone, Debug)]
 pub enum Token {
-    LRaren,
+    LParen,
     RParen,
     Plus,
     Minus,
@@ -11,9 +11,9 @@ pub enum Token {
     Identifier(String),
     Number(i32),
 
-    Unknow, //TODO:支持更多的token
-            // TODO:
-            // 2.支持浮点数
+    Unknown, //TODO:支持更多的token
+             // TODO:
+             // 2.支持浮点数
 }
 
 pub fn lexer(input: &str) -> Vec<Token> {
@@ -22,7 +22,7 @@ pub fn lexer(input: &str) -> Vec<Token> {
     while let Some(c) = chars.peek() {
         match c {
             '(' => {
-                tokens.push(Token::LRaren);
+                tokens.push(Token::LParen);
                 chars.next();
             }
             ')' => {
