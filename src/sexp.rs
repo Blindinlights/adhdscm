@@ -1,4 +1,4 @@
-use crate::token::Token;
+use crate::token::TokenKind;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum SExpr {
@@ -13,53 +13,53 @@ pub enum Atom {
     // Literal,
 }
 
-pub fn parse_sexpr(tokens: &[Token]) -> Vec<SExpr> {
+pub fn parse_sexpr(tokens: &[TokenKind]) -> Vec<SExpr> {
     let mut iter = tokens.iter();
     let mut res = Vec::new();
     while let Some(t) = iter.next() {
         let expr = match t {
-            Token::LParen => parse_list(&mut iter),
-            Token::Plus
-            | Token::Minus
-            | Token::Star
-            | Token::Dash
-            | Token::Identifier(_)
-            | Token::Number(_) => parse_atom(t),
+            TokenKind::LParen => parse_list(&mut iter),
+            TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Dash
+            | TokenKind::Identifier(_)
+            | TokenKind::Number(_) => parse_atom(t),
             _ => todo!(),
         };
         res.push(expr);
     }
     res
 }
-pub fn parse_atom(tokens: &Token) -> SExpr {
+pub fn parse_atom(tokens: &TokenKind) -> SExpr {
     let atom = match tokens {
-        Token::Plus => Atom::Symbol("+".to_string()),
-        Token::Minus => Atom::Symbol("-".to_string()),
-        Token::Star => Atom::Symbol("*".to_string()),
-        Token::Dash => Atom::Symbol("/".to_string()),
-        Token::Gt => Atom::Symbol(">".to_string()),
-        Token::Lt => Atom::Symbol("<".to_string()),
-        Token::Identifier(s) => Atom::Symbol(s.clone()),
-        Token::Number(i) => Atom::Number(*i),
+        TokenKind::Plus => Atom::Symbol("+".to_string()),
+        TokenKind::Minus => Atom::Symbol("-".to_string()),
+        TokenKind::Star => Atom::Symbol("*".to_string()),
+        TokenKind::Dash => Atom::Symbol("/".to_string()),
+        TokenKind::Gt => Atom::Symbol(">".to_string()),
+        TokenKind::Lt => Atom::Symbol("<".to_string()),
+        TokenKind::Identifier(s) => Atom::Symbol(s.clone()),
+        TokenKind::Number(i) => Atom::Number(*i),
         _ => todo!(),
     };
 
     SExpr::Atom(atom)
 }
-pub fn parse_list<'a>(it: &mut impl Iterator<Item = &'a Token>) -> SExpr {
+pub fn parse_list<'a>(it: &mut impl Iterator<Item = &'a TokenKind>) -> SExpr {
     let mut v = Vec::new();
     while let Some(t) = it.next() {
         let s = match t {
-            Token::LParen => parse_list(it),
-            Token::RParen => break,
-            Token::Plus
-            | Token::Minus
-            | Token::Star
-            | Token::Dash
-            | Token::Gt
-            | Token::Lt
-            | Token::Identifier(_)
-            | Token::Number(_) => parse_atom(t),
+            TokenKind::LParen => parse_list(it),
+            TokenKind::RParen => break,
+            TokenKind::Plus
+            | TokenKind::Minus
+            | TokenKind::Star
+            | TokenKind::Dash
+            | TokenKind::Gt
+            | TokenKind::Lt
+            | TokenKind::Identifier(_)
+            | TokenKind::Number(_) => parse_atom(t),
             _ => todo!(),
         };
         v.push(s);
