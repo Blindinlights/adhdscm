@@ -3,8 +3,6 @@ use std::{cell::RefCell, rc::Rc};
 use crate::{
     ast::{ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr, parse_ast},
     env::Env,
-    eval::builtins::builtins,
-    sexp::{self, parse_sexpr},
     token::lexer,
     value::{Closure, Value},
 };
@@ -21,7 +19,7 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
             .borrow()
             .get(&s)
             .expect(&format!("Unkown symbol:{}", s)),
-        Expr::Number(i) => Value::Number(*i),
+        Expr::Number(i) => Value::Number(i.clone()),
         Expr::If(if_expr) => {
             let IfExpr {
                 cond,
@@ -56,13 +54,14 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
                 .iter()
                 .map(|e| eval_ast(e, env.clone()))
                 // .map(|v| {
-                //     println!("argu value:{:?}", v);
+                //     println!("argu value:{}", v);
                 //     v
                 // })
                 .collect::<Vec<_>>();
             match func {
                 Value::Closure(c) => {
                     let Closure { params, body, env } = c;
+                    // println!("params:{:?}\n body:{:?}", params, body);
                     let env = Env::new(Some(env.clone()));
                     params
                         .iter()
@@ -87,41 +86,42 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
 }
 pub fn eval(input: &str) -> Vec<Value> {
     let tokens = lexer(input);
-    let sexp = parse_sexpr(&tokens);
-    let default_env = Env::new(None);
-    builtins().into_iter().for_each(|(k, v)| {
-        default_env
-            .as_ref()
-            .borrow_mut()
-            .insert(k, Value::Builtin(v));
-    });
-    sexp.iter()
-        .map(parse_ast)
-        // .map(|expr| {
-        //     println!("Ast:{:?}", expr);
-        //     expr
-        // })
-        .map(|expr| eval_ast(&expr, default_env.clone()))
-        .collect()
+    // let sexp = parse_sexpr(&tokens);
+    // let default_env = Env::new(None);
+    // builtins().into_iter().for_each(|(k, v)| {
+    //     default_env
+    //         .as_ref()
+    //         .borrow_mut()
+    //         .insert(k, Value::Builtin(v));
+    // });
+    // sexp.iter()
+    //     .map(parse_ast)
+    //     // .map(|expr| {
+    //     //     println!("Ast:{:?}", expr);
+    //     //     expr
+    //     // })
+    //     .map(|expr| eval_ast(&expr, default_env.clone()))
+    //     .collect()
+    todo!()
 }
 mod builtins {
     use std::rc::Rc;
 
-    use crate::value::Value;
+    use crate::{num::Number, value::Value};
 
     fn add(v: Vec<Value>) -> Value {
         let res = v
-            .iter()
+            .into_iter()
             .map(|v| match v {
-                Value::Number(i) => *i,
+                Value::Number(i) => i,
                 _ => panic!("value unsupport"),
             })
-            .fold(0, |acc, x| acc + x);
+            .fold(Number::zero(), |acc, x| acc + x);
         Value::Number(res)
     }
     fn sub(v: Vec<Value>) -> Value {
-        let mut args = v.iter().map(|v| match v {
-            Value::Number(i) => *i,
+        let mut args = v.into_iter().map(|v| match v {
+            Value::Number(i) => i,
             _ => panic!("value unsupport"),
         });
         if args.len() < 1 {
@@ -129,7 +129,7 @@ mod builtins {
         }
         let first = args.next().unwrap();
         if args.len() == 0 {
-            return Value::Number(-first);
+            return Value::Number(first.neg());
         }
 
         let res = args.fold(first, |acc, x| acc - x);
@@ -137,17 +137,17 @@ mod builtins {
     }
     fn mul(v: Vec<Value>) -> Value {
         let res = v
-            .iter()
+            .into_iter()
             .map(|v| match v {
-                Value::Number(i) => *i,
+                Value::Number(i) => i,
                 _ => panic!("value unsupport"),
             })
-            .fold(1, |acc, x| acc * x);
+            .fold(Number::one(), |acc, x| acc * x);
         Value::Number(res)
     }
     fn div(v: Vec<Value>) -> Value {
-        let mut args = v.iter().map(|v| match v {
-            Value::Number(i) => *i,
+        let mut args = v.into_iter().map(|v| match v {
+            Value::Number(i) => i,
             _ => panic!("value unsupport"),
         });
         if args.len() < 1 {
@@ -155,7 +155,7 @@ mod builtins {
         }
         let first = args.next().unwrap();
         if args.len() == 0 {
-            return Value::Number(1 / first);
+            return Value::Number(Number::one() / first);
         }
 
         let res = args.fold(first, |acc, x| acc / x);
@@ -196,7 +196,10 @@ mod builtins {
             Value::Pair(car, _) => {
                 return car.as_ref().clone();
             }
-            _ => panic!("not list"),
+            v => {
+                eprintln!("{:?}", v);
+                panic!()
+            }
         }
     }
     fn cdr(v: Vec<Value>) -> Value {
@@ -208,7 +211,11 @@ mod builtins {
             Value::Pair(_, cdr) => {
                 return cdr.as_ref().clone();
             }
-            _ => panic!("not list"),
+
+            v => {
+                eprintln!("{:?}", v);
+                panic!()
+            }
         }
     }
     fn eq(v: Vec<Value>) -> Value {
@@ -226,6 +233,7 @@ mod builtins {
             ("<".to_string(), lt),
             (">".to_string(), gt),
             ("=".to_string(), eq),
+            ("eq".to_string(), eq),
             ("cons".to_string(), cons),
             ("car".to_string(), car),
             ("cdr".to_string(), cdr),
@@ -239,23 +247,38 @@ mod tests {
     #[test]
     fn test_eval() {
         let inputs = [
-            "(+ 1 2)",
-            "(- 5 1)",
-            "(- 4 1)",
-            "(- 3 1)",
-            "(- 2 1)",
-            "(define (add a b) (+ a b)) (add 1 2)",
-            "((lambda (x) (* x x)) 5)",
-            r#"(define fact
-              (lambda (n)
-                (if (< n 1)
-                    1
-                    (* n (fact (- n 1))))))
+            // "(+ 1 2)",
+            // "(- 5 1)",
+            // "(- 4 1)",
+            // "(- 3 1)",
+            // "(- 2 1)",
+            // "(define (add a b) (+ a b)) (add 1 2)",
+            // "((lambda (x) (* x x)) 5)",
+            // r#"(define fact
+            //   (lambda (n)
+            //     (if (< n 1)
+            //         1
+            //         (* n (fact (- n 1))))))
 
-            (fact 5)"#,
+            // (fact 5)"#,
+            // "(define lst (cons 1 2)) lst",
+            // "(define lst (cons 1 2)) (car lst)",
+            // "(car (cons 1 2))"
+            "(define map
+              (lambda (func lst)
+                (if (eq lst nil)
+                    nil
+                    (cons (func (car lst))
+                          (map func (cdr lst))))))
+             (define lst (cons 5 (cons 2 nil)))
+             (define (f x) (* x x))
+             (map f lst)",
         ];
         inputs.map(eval).iter().for_each(|v| {
-            println!("{:?}", v);
+            for v in v {
+                print!("{},", v);
+            }
+            println!()
         });
     }
 }

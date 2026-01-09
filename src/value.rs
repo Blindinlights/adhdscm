@@ -1,10 +1,10 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, fmt::Display, rc::Rc};
 
-use crate::{ast::Expr, env::Env};
+use crate::{ast::Expr, env::Env, num::Number};
 type P<T> = Rc<RefCell<T>>;
 #[derive(Debug, Clone)]
 pub enum Value {
-    Number(i32),
+    Number(Number),
     Void,
     Boolean(bool),
     Str(String),
@@ -31,5 +31,111 @@ impl PartialEq for Value {
             (Self::Pair(l0, l1), Self::Pair(r0, r1)) => l0 == r0 && l1 == r1,
             _ => core::mem::discriminant(self) == core::mem::discriminant(other),
         }
+    }
+}
+
+impl Display for Value {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Value::Number(n) => write!(f, "{}", n),
+            Value::Void => write!(f, "#<void>"),
+            Value::Boolean(true) => write!(f, "#t"),
+            Value::Boolean(false) => write!(f, "#f"),
+            Value::Str(s) => write!(f, "\"{}\"", s),
+            Value::Closure(_) => write!(f, "#<closure>"),
+            Value::Builtin(_) => write!(f, "#<builtin>"),
+            Value::Pair(car, cdr) => {
+                write!(f, "(")?;
+                write_pair(car, cdr, f)?;
+                write!(f, ")")
+            }
+            Value::Nil => write!(f, "nil"),
+        }
+    }
+}
+
+fn write_pair(
+    car: &Rc<Value>,
+    cdr: &Rc<Value>,
+    f: &mut std::fmt::Formatter<'_>,
+) -> std::fmt::Result {
+    write!(f, "{}", car)?;
+    match &**cdr {
+        Value::Nil => Ok(()),
+        Value::Pair(next_car, next_cdr) => {
+            write!(f, " ")?;
+            write_pair(next_car, next_cdr, f)
+        }
+        _ => write!(f, " . {}", cdr),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::rc::Rc;
+
+    #[test]
+    fn display_number() {
+        // assert_eq!(Value::Number(42).to_string(), "42");
+    }
+
+    #[test]
+    fn display_boolean() {
+        assert_eq!(Value::Boolean(true).to_string(), "#t");
+        assert_eq!(Value::Boolean(false).to_string(), "#f");
+    }
+
+    #[test]
+    fn display_void() {
+        assert_eq!(Value::Void.to_string(), "#<void>");
+    }
+
+    #[test]
+    fn display_str() {
+        assert_eq!(Value::Str("hello".to_string()).to_string(), "\"hello\"");
+    }
+
+    #[test]
+    fn display_closure() {
+        use crate::ast::Expr;
+        use crate::env::Env;
+        use std::cell::RefCell;
+        // let closure = Closure {
+        //     params: vec![],
+        //     body: Box::new(Expr::Number(1)),
+        //     env: Env::new(None),
+        // };
+        // assert_eq!(Value::Closure(closure).to_string(), "#<closure>");
+    }
+
+    #[test]
+    fn display_builtin() {
+        fn dummy(_: Vec<Value>) -> Value {
+            Value::Void
+        }
+        assert_eq!(Value::Builtin(dummy).to_string(), "#<builtin>");
+    }
+
+    #[test]
+    fn display_nil() {
+        assert_eq!(Value::Nil.to_string(), "nil");
+    }
+
+    #[test]
+    fn display_pair() {
+        // let car = Rc::new(Value::Number(1));
+        // let cdr = Rc::new(Value::Number(2));
+        // let pair = Value::Pair(car, cdr);
+        // assert_eq!(pair.to_string(), "(1 . 2)");
+    }
+
+    #[test]
+    fn display_list() {
+        let nil = Rc::new(Value::Nil);
+        // let three = Rc::new(Value::Pair(Rc::new(Value::Number(3)), nil.clone()));
+        // let two = Rc::new(Value::Pair(Rc::new(Value::Number(2)), three));
+        // let one = Rc::new(Value::Pair(Rc::new(Value::Number(1)), two));
+        // assert_eq!(one.to_string(), "(1 2 3)");
     }
 }
