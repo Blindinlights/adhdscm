@@ -82,6 +82,7 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
 
             Value::Void
         }
+        _ => todo!(),
     }
 }
 pub fn eval(input: &str) -> Vec<Value> {

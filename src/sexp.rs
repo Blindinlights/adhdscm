@@ -16,7 +16,7 @@ pub struct ParseError {
 }
 
 impl ParseError {
-    fn new(message: impl Into<String>, span: Span) -> Self {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
         Self {
             message: message.into(),
             span,
@@ -43,6 +43,24 @@ pub enum SexprKind {
     Boolean(bool),
     Char(char),
     Number(Number),
+}
+
+impl Sexpr {
+    pub fn to_list(self) -> Vec<Box<Sexpr>> {
+        match self.kind {
+            SexprKind::Pair(car, cdr) => {
+                let mut v = Vec::new();
+                let mut icdr = cdr;
+                v.push(car);
+                while let SexprKind::Pair(car, cdr) = icdr.kind {
+                    v.push(car);
+                    icdr = cdr;
+                }
+                v
+            }
+            _ => vec![],
+        }
+    }
 }
 
 fn span_join(a: Span, b: Span) -> Span {
@@ -492,7 +510,7 @@ fn parse_number_literal(lex: &str) -> Result<Option<Number>, String> {
     Ok(Some(Number::Complex { re, im }))
 }
 
-// 返回：如果能分成 a(+|-)b 形式，则 re_part=Some(a)，im_part_opt=Some((+|-)b)
+// 返回：如果能分成 a(+ | -)b 形式，则 re_part=Some(a)，im_part_opt=Some((+|-)b)
 // 如果不能分（比如 "2"、"+", "-"），则 re_part=None，im_part_opt=None，表示纯虚部系数在 core 里
 fn split_rectangular_re_im(core: &str) -> (Option<&str>, Option<&str>) {
     let s = core;
@@ -779,7 +797,608 @@ fn neg_one_real_for_ctx(ctx: NumCtx) -> Real {
 
 #[cfg(test)]
 mod tests {
-    use crate::{lexer::Lexer, sexp::Reader};
+    use crate::lexer::Lexer;
+    use crate::num::{ExactReal, Number, Real};
+    use crate::sexp::{Reader, Sexpr, SexprKind};
+    use num_bigint::BigInt;
+    use num_rational::BigRational;
+
+    fn parse(src: &str) -> Result<Vec<Sexpr>, String> {
+        let tokens: Vec<_> = Lexer::new(src).collect();
+        let mut reader = Reader::new(src, &tokens);
+        reader.read_all().map_err(|e| e.message)
+    }
+
+    fn parse_one(src: &str) -> Result<Sexpr, String> {
+        let mut result = parse(src)?;
+        if result.len() != 1 {
+            return Err(format!("Expected 1 expression, got {}", result.len()));
+        }
+        Ok(result.remove(0))
+    }
+
+    #[test]
+    fn test_basic_lists() {
+        let result = parse("()").unwrap();
+        assert_eq!(result.len(), 1);
+        assert!(matches!(result[0].kind, SexprKind::Nil));
+
+        let result = parse("(a)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("(a b c)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("((a) (b) (c))").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+    }
+
+    #[test]
+    fn test_improper_lists() {
+        let result = parse("(a . b)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("(a b . c)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("(a b c . d)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("(a . ())").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+    }
+
+    #[test]
+    fn test_empty_vectors() {
+        let result = parse("#()").unwrap();
+        assert_eq!(result.len(), 1);
+        match &result[0].kind {
+            SexprKind::Vector(v) => assert!(v.is_empty()),
+            _ => panic!("Expected vector"),
+        }
+    }
+
+    #[test]
+    fn test_vectors() {
+        let result = parse("#(1 2 3)").unwrap();
+        match &result[0].kind {
+            SexprKind::Vector(v) => assert_eq!(v.len(), 3),
+            _ => panic!("Expected vector"),
+        }
+
+        let result = parse("#(a b c)").unwrap();
+        match &result[0].kind {
+            SexprKind::Vector(v) => assert_eq!(v.len(), 3),
+            _ => panic!("Expected vector"),
+        }
+
+        let result = parse("#((a) (b) (c))").unwrap();
+        match &result[0].kind {
+            SexprKind::Vector(v) => assert_eq!(v.len(), 3),
+            _ => panic!("Expected vector"),
+        }
+    }
+
+    #[test]
+    fn test_empty_bytevector() {
+        let result = parse("#u8()").unwrap();
+        assert_eq!(result.len(), 1);
+        match &result[0].kind {
+            SexprKind::ByteVector(v) => assert!(v.is_empty()),
+            _ => panic!("Expected bytevector"),
+        }
+    }
+
+    #[test]
+    fn test_bytevectors() {
+        let result = parse("#u8(0 127 255)").unwrap();
+        match &result[0].kind {
+            SexprKind::ByteVector(v) => {
+                assert_eq!(v, &[0, 127, 255]);
+            }
+            _ => panic!("Expected bytevector"),
+        }
+    }
+
+    #[test]
+    fn test_bytevector_edge_values() {
+        let result = parse("#u8(0 255)").unwrap();
+        match &result[0].kind {
+            SexprKind::ByteVector(v) => {
+                assert_eq!(v, &[0, 255]);
+            }
+            _ => panic!("Expected bytevector"),
+        }
+    }
+
+    #[test]
+    fn test_bytevector_negative_value() {
+        let result = parse("#u8(-1)");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_bytevector_too_large() {
+        let result = parse("#u8(256)");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_bytevector_non_integer() {
+        let result = parse("#u8(1.5)");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_quote_forms() {
+        let result = parse("'a").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("`a").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse(",a").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse(",@a").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+
+        let result = parse("'(a b c)").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+    }
+
+    #[test]
+    fn test_symbols() {
+        let result = parse("abc").unwrap();
+        match &result[0].kind {
+            SexprKind::Symbol(s) => assert_eq!(s, "abc"),
+            _ => panic!("Expected symbol"),
+        }
+
+        let result = parse("!abc").unwrap();
+        match &result[0].kind {
+            SexprKind::Symbol(s) => assert_eq!(s, "!abc"),
+            _ => panic!("Expected symbol"),
+        }
+
+        let result = parse("$abc").unwrap();
+        match &result[0].kind {
+            SexprKind::Symbol(s) => assert_eq!(s, "$abc"),
+            _ => panic!("Expected symbol"),
+        }
+
+        let result = parse("a$b").unwrap();
+        match &result[0].kind {
+            SexprKind::Symbol(s) => assert_eq!(s, "a$b"),
+            _ => panic!("Expected symbol"),
+        }
+    }
+
+    #[test]
+    fn test_booleans() {
+        let result = parse("#t #true #f #false").unwrap();
+        assert_eq!(result.len(), 4);
+        assert!(matches!(result[0].kind, SexprKind::Boolean(true)));
+        assert!(matches!(result[1].kind, SexprKind::Boolean(true)));
+        assert!(matches!(result[2].kind, SexprKind::Boolean(false)));
+        assert!(matches!(result[3].kind, SexprKind::Boolean(false)));
+    }
+
+    #[test]
+    fn test_characters() {
+        let result = parse("#\\a #\\A #\\0 #\\space #\\newline #\\tab #\\return").unwrap();
+        assert_eq!(result.len(), 7);
+        assert!(matches!(result[0].kind, SexprKind::Char('a')));
+        assert!(matches!(result[1].kind, SexprKind::Char('A')));
+        assert!(matches!(result[2].kind, SexprKind::Char('0')));
+        assert!(matches!(result[3].kind, SexprKind::Char(' ')));
+        assert!(matches!(result[4].kind, SexprKind::Char('\n')));
+        assert!(matches!(result[5].kind, SexprKind::Char('\t')));
+        assert!(matches!(result[6].kind, SexprKind::Char('\r')));
+    }
+
+    #[test]
+    fn test_character_hex_literal() {
+        let result = parse("#\\x41 #\\X41 #\\x10FFFF;").unwrap();
+        assert_eq!(result.len(), 3);
+        assert!(matches!(result[0].kind, SexprKind::Char('A')));
+        assert!(matches!(result[1].kind, SexprKind::Char('A')));
+        assert!(matches!(result[2].kind, SexprKind::Char('\u{10FFFF}')));
+    }
+
+    #[test]
+    fn test_character_case_insensitive() {
+        let result = parse("#\\SPACE #\\Newline #\\TAB #\\Return").unwrap();
+        assert_eq!(result.len(), 4);
+        assert!(matches!(result[0].kind, SexprKind::Char(' ')));
+        assert!(matches!(result[1].kind, SexprKind::Char('\n')));
+        assert!(matches!(result[2].kind, SexprKind::Char('\t')));
+        assert!(matches!(result[3].kind, SexprKind::Char('\r')));
+    }
+
+    #[test]
+    fn test_strings() {
+        let result = parse(r#""hello""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "hello"),
+            _ => panic!("Expected string"),
+        }
+
+        let result = parse(r#""""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, ""),
+            _ => panic!("Expected string"),
+        }
+
+        let result = parse(r#""a\nb\tc\rd""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "a\nb\tc\rd"),
+            _ => panic!("Expected string"),
+        }
+    }
+
+    #[test]
+    fn test_string_escapes() {
+        let result = parse(r#""\\\"""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "\\\""),
+            _ => panic!("Expected string"),
+        }
+
+        let result = parse(r#""\x41;""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "A"),
+            _ => panic!("Expected string"),
+        }
+
+        let result = parse(r#""\x0;""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "\0"),
+            _ => panic!("Expected string"),
+        }
+
+        let result = parse(r#""\x10FFFF;""#).unwrap();
+        match &result[0].kind {
+            SexprKind::String(s) => assert_eq!(s, "\u{10FFFF}"),
+            _ => panic!("Expected string"),
+        }
+    }
+
+    #[test]
+    fn test_numbers_integers() {
+        let result = parse("0 1 -1 +123 -456").unwrap();
+        assert_eq!(result.len(), 5);
+
+        match &result[0].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(0));
+            }
+            _ => panic!("Expected integer"),
+        }
+
+        match &result[1].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(1));
+            }
+            _ => panic!("Expected integer"),
+        }
+
+        match &result[2].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(-1));
+            }
+            _ => panic!("Expected integer"),
+        }
+    }
+
+    #[test]
+    fn test_numbers_fractions() {
+        let result = parse("1/2 -3/4 +5/2").unwrap();
+        assert_eq!(result.len(), 3);
+
+        match &result[0].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Rat(r)))) => {
+                assert_eq!(*r, BigRational::new(1.into(), 2.into()));
+            }
+            _ => panic!("Expected rational"),
+        }
+
+        match &result[1].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Rat(r)))) => {
+                assert_eq!(*r, BigRational::new(BigInt::from(-3), BigInt::from(4)));
+            }
+            _ => panic!("Expected rational"),
+        }
+    }
+
+    #[test]
+    fn test_numbers_decimal() {
+        let result = parse("0.5 1.0 -2.5 +3.14").unwrap();
+        assert_eq!(result.len(), 4);
+        assert!(matches!(
+            result[0].kind,
+            SexprKind::Number(Number::Real(Real::Inexact(_)))
+        ));
+    }
+
+    #[test]
+    fn test_numbers_scientific() {
+        let result = parse("1e10 1.5e-2 +2.5E+3").unwrap();
+        assert_eq!(result.len(), 3);
+        assert!(matches!(
+            result[0].kind,
+            SexprKind::Number(Number::Real(Real::Inexact(_)))
+        ));
+    }
+
+    #[test]
+    fn test_numbers_radix() {
+        let result = parse("#b101 #o755 #d123 #xFF").unwrap();
+        assert_eq!(result.len(), 4);
+
+        match &result[0].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(5));
+            }
+            _ => panic!("Expected binary integer"),
+        }
+
+        match &result[1].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(493));
+            }
+            _ => panic!("Expected octal integer"),
+        }
+
+        match &result[2].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(123));
+            }
+            _ => panic!("Expected decimal integer"),
+        }
+
+        match &result[3].kind {
+            SexprKind::Number(Number::Real(Real::Exact(ExactReal::Int(n)))) => {
+                assert_eq!(*n, BigInt::from(255));
+            }
+            _ => panic!("Expected hex integer"),
+        }
+    }
+
+    #[test]
+    fn test_numbers_exactness() {
+        let result = parse("#e1.5 #i1 #e1/2 #i1/2").unwrap();
+        assert_eq!(result.len(), 4);
+
+        assert!(matches!(
+            result[0].kind,
+            SexprKind::Number(Number::Real(Real::Exact(_)))
+        ));
+
+        assert!(matches!(
+            result[1].kind,
+            SexprKind::Number(Number::Real(Real::Inexact(_)))
+        ));
+
+        assert!(matches!(
+            result[2].kind,
+            SexprKind::Number(Number::Real(Real::Exact(_)))
+        ));
+
+        assert!(matches!(
+            result[3].kind,
+            SexprKind::Number(Number::Real(Real::Inexact(_)))
+        ));
+    }
+
+    #[test]
+    fn test_complex_numbers() {
+        let result = parse("1+2i -1-2i +i -i 1+0i").unwrap();
+        assert_eq!(result.len(), 5);
+
+        assert!(matches!(
+            result[0].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+        assert!(matches!(
+            result[1].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+        assert!(matches!(
+            result[2].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+        assert!(matches!(
+            result[3].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+        assert!(matches!(
+            result[4].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+    }
+
+    #[test]
+    fn test_complex_float() {
+        let result = parse("1.5+2.5i 1.5e-2+2.5e+3i").unwrap();
+        assert_eq!(result.len(), 2);
+
+        assert!(matches!(
+            result[0].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+        assert!(matches!(
+            result[1].kind,
+            SexprKind::Number(Number::Complex { .. })
+        ));
+    }
+
+    #[test]
+    fn test_whitespace() {
+        let result = parse("  a   b   c  ").unwrap();
+        assert_eq!(result.len(), 3);
+    }
+
+    #[test]
+    fn test_comments() {
+        let result = parse("a ; comment\nb ; another comment\nc").unwrap();
+        assert_eq!(result.len(), 3);
+    }
+
+    #[test]
+    fn test_multiple_expressions() {
+        let result = parse("1 2 3 a b c (a b)").unwrap();
+        assert_eq!(result.len(), 7);
+    }
+
+    #[test]
+    fn test_deeply_nested() {
+        let result = parse("((((((a))))))").unwrap();
+        assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn test_very_long_list() {
+        let mut src = String::from("(");
+        for i in 0..1000 {
+            src.push_str(&format!("{} ", i));
+        }
+        src.push_str(")");
+        let result = parse(&src).unwrap();
+        assert_eq!(result.len(), 1);
+    }
+
+    #[test]
+    fn test_polar_complex_not_supported() {
+        let result = parse("1@2");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_invalid_radix_with_decimal() {
+        let result = parse("#b1.5");
+        assert!(result.is_err());
+
+        let result = parse("#o1.5");
+        assert!(result.is_err());
+
+        let result = parse("#x1.5");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_rational_zero_denominator() {
+        let result = parse("1/0");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_empty_character_literal() {
+        let result = parse("#\\");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_invalid_character_literal() {
+        let result = parse("#\\ab");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_invalid_hex_character() {
+        let result = parse("#\\x");
+        assert!(result.is_err());
+
+        let result = parse("#\\xG");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unsupported_escape() {
+        let result = parse(r#""\a""#);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_dangling_escape() {
+        let result = parse(r#""\""#);
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unterminated_string() {
+        let src = "\"unterminated";
+        let tokens: Vec<_> = Lexer::new(src).collect();
+        let mut reader = Reader::new(src, &tokens);
+        let result = reader.read_all();
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unexpected_close_paren() {
+        let result = parse(")");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unexpected_dot() {
+        let result = parse(".");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_dot_at_list_start() {
+        let result = parse(". a");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unclosed_list() {
+        let result = parse("(a b c");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unclosed_vector() {
+        let result = parse("#(a b c");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_unclosed_bytevector() {
+        let result = parse("#u8(1 2 3");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_dotted_list_missing_close() {
+        let result = parse("(a . b");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_dotted_list_close_after_dot() {
+        let result = parse("(a .");
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn test_empty_source() {
+        let result = parse("").unwrap();
+        assert_eq!(result.len(), 0);
+    }
+
+    #[test]
+    fn test_only_whitespace() {
+        let result = parse("   \n\t  ").unwrap();
+        assert_eq!(result.len(), 0);
+    }
+
+    #[test]
+    fn test_only_comments() {
+        let result = parse("; comment\n; another comment\n").unwrap();
+        assert_eq!(result.len(), 0);
+    }
 
     #[test]
     fn test_reader() {
