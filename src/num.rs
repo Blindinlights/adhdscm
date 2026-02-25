@@ -90,7 +90,7 @@ impl Real {
             (Real::Inexact(a), b) => Real::Inexact(a + b.to_f64_lossy()),
             (a, Real::Inexact(b)) => Real::Inexact(a.to_f64_lossy() + b),
             (Real::Exact(a), Real::Exact(b)) => {
-                let r = exact_to_rational(&a) + exact_to_rational(&b);
+                let r = exact_to_rational(a) + exact_to_rational(b);
                 Real::Exact(ExactReal::Rat(r).normalize())
             }
         }
@@ -102,7 +102,7 @@ impl Real {
             (Real::Inexact(a), b) => Real::Inexact(a - b.to_f64_lossy()),
             (a, Real::Inexact(b)) => Real::Inexact(a.to_f64_lossy() - b),
             (Real::Exact(a), Real::Exact(b)) => {
-                let r = exact_to_rational(&a) - exact_to_rational(&b);
+                let r = exact_to_rational(a) - exact_to_rational(b);
                 Real::Exact(ExactReal::Rat(r).normalize())
             }
         }
@@ -124,7 +124,7 @@ impl Real {
             (Real::Inexact(a), b) => Real::Inexact(a * b.to_f64_lossy()),
             (a, Real::Inexact(b)) => Real::Inexact(a.to_f64_lossy() * b),
             (Real::Exact(a), Real::Exact(b)) => {
-                let r = exact_to_rational(&a) * exact_to_rational(&b);
+                let r = exact_to_rational(a) * exact_to_rational(b);
                 Real::Exact(ExactReal::Rat(r).normalize())
             }
         }
@@ -136,7 +136,7 @@ impl Real {
             (Real::Inexact(a), b) => Real::Inexact(a / b.to_f64_lossy()),
             (a, Real::Inexact(b)) => Real::Inexact(a.to_f64_lossy() / b),
             (Real::Exact(a), Real::Exact(b)) => {
-                let r = exact_to_rational(&a) / exact_to_rational(&b);
+                let r = exact_to_rational(a) / exact_to_rational(b);
                 Real::Exact(ExactReal::Rat(r).normalize())
             }
         }

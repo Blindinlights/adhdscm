@@ -78,8 +78,8 @@ fn parse_if(cdr: &Sexpr) -> Result<Expr, ParseError> {
     match &cdr.kind {
         SexprKind::Pair(cond, branch) => match &branch.kind {
             SexprKind::Pair(then_branch, rest) => {
-                let cond = parse_ast(&cond)?;
-                let then_branch = parse_ast(&then_branch)?;
+                let cond = parse_ast(cond)?;
+                let then_branch = parse_ast(then_branch)?;
                 let else_branch = match &rest.kind {
                     SexprKind::Nil => None,
                     SexprKind::Pair(else_branch, tail) => {
@@ -89,24 +89,24 @@ fn parse_if(cdr: &Sexpr) -> Result<Expr, ParseError> {
                                 tail.span,
                             ));
                         }
-                        Some(parse_ast(&else_branch)?)
+                        Some(parse_ast(else_branch)?)
                     }
                     _ => {
                         return Err(ParseError::new("if expr missing else branch", rest.span));
                     }
                 };
-                return Ok(Expr::If(Box::new(IfExpr {
+                Ok(Expr::If(Box::new(IfExpr {
                     cond,
                     then_branch,
                     else_branch,
-                })));
+                })))
             }
             _ => {
-                return Err(ParseError::new("if expr missing then branch", cdr.span));
+                Err(ParseError::new("if expr missing then branch", cdr.span))
             }
         },
         _ => {
-            return Err(ParseError::new("if expr missing condition", cdr.span));
+            Err(ParseError::new("if expr missing condition", cdr.span))
         }
     }
 }
@@ -120,13 +120,13 @@ fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
                         if !matches!(tail.kind, SexprKind::Nil) {
                             return Err(ParseError::new("define expects single value", tail.span));
                         }
-                        parse_ast(&expr)?
+                        parse_ast(expr)?
                     }
                     _ => {
                         return Err(ParseError::new("define expects value", body.span));
                     }
                 };
-                return Ok(Expr::Define(Box::new(DefineExpr { id, value: body })));
+                Ok(Expr::Define(Box::new(DefineExpr { id, value: body })))
             }
             SexprKind::Pair(id, args) => {
                 let SexprKind::Symbol(id) = &id.kind else {
@@ -149,24 +149,24 @@ fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
                         if !matches!(tail.kind, SexprKind::Nil) {
                             return Err(ParseError::new("define expects single body", tail.span));
                         }
-                        parse_ast(&expr)?
+                        parse_ast(expr)?
                     }
                     _ => {
                         return Err(ParseError::new("define expects body", body.span));
                     }
                 };
                 let lambda = Expr::Lambda(Box::new(LambdaExpr { args, body }));
-                return Ok(Expr::Define(Box::new(DefineExpr {
+                Ok(Expr::Define(Box::new(DefineExpr {
                     id: id.clone(),
                     value: lambda,
-                })));
+                })))
             }
             _ => {
-                return Err(ParseError::new("define expects body", car.span));
+                Err(ParseError::new("define expects body", car.span))
             }
         },
         _ => {
-            return Err(ParseError::new("define expects body", car.span));
+            Err(ParseError::new("define expects body", car.span))
         }
     }
 }
@@ -189,13 +189,13 @@ fn parse_lambda(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
             if !matches!(tail.kind, SexprKind::Nil) {
                 return Err(ParseError::new("lambda expects single body", tail.span));
             }
-            parse_ast(&expr)?
+            parse_ast(expr)?
         }
         _ => {
             return Err(ParseError::new("lambda expects body", body.span));
         }
     };
-    return Ok(Expr::Lambda(Box::new(LambdaExpr { args, body })));
+    Ok(Expr::Lambda(Box::new(LambdaExpr { args, body })))
 }
 
 fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
@@ -210,7 +210,7 @@ fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
     if !matches!(m.kind, SexprKind::Nil) {
         return Err(ParseError::new("apply expects a proper list", m.span));
     }
-    return Ok(Expr::Apply(Box::new(ApplyExpr { func, args })));
+    Ok(Expr::Apply(Box::new(ApplyExpr { func, args })))
 }
 
 #[cfg(test)]

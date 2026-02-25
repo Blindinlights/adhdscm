@@ -104,18 +104,16 @@ impl Lexer<'_> {
     }
     pub fn literal(&mut self) {
         self.eat_while(|c| {
-            return !is_delimiter(c);
+            !is_delimiter(c)
         });
     }
     pub fn string(&mut self) -> bool {
         while let Some(c) = self.bump() {
-            if c == '\\' {
-                if let Some(q) = self.bump() {
-                    if q == '\"' {
+            if c == '\\'
+                && let Some(q) = self.bump()
+                    && q == '\"' {
                         continue;
                     }
-                }
-            }
             if c == '\"' {
                 return true;
             }

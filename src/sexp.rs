@@ -760,9 +760,7 @@ fn normalize_decimal_for_rust(s: &str) -> String {
 
     if out.starts_with(".") {
         out.insert(0, '0');
-    } else if out.starts_with("+.") {
-        out.insert(1, '0');
-    } else if out.starts_with("-.") {
+    } else if out.starts_with("+.") || out.starts_with("-.") {
         out.insert(1, '0');
     }
 

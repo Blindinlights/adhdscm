@@ -5,8 +5,11 @@ pub struct Span {
     pub end: usize,   // byte offset, exclusive
 }
 impl Span {
-    pub fn len(self) -> usize {
+    pub fn len(&self) -> usize {
         self.end - self.start
+    }
+    pub fn is_empty(&self) -> bool {
+        self.end == self.start
     }
 }
 

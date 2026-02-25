@@ -1,7 +1,8 @@
+#![allow(unused)]
 use std::{cell::RefCell, rc::Rc};
 
 use crate::{
-    ast::{ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr, parse_ast},
+    ast::{ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr},
     env::Env,
     token::lexer,
     value::{Closure, Value},
@@ -17,8 +18,8 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
         Expr::Symbol(s) => env
             .as_ref()
             .borrow()
-            .get(&s)
-            .expect(&format!("Unkown symbol:{}", s)),
+            .get(s)
+            .unwrap_or_else(|| panic!("Unkown symbol:{}", s)),
         Expr::Number(i) => Value::Number(i.clone()),
         Expr::Str(s) => Value::Str(s.clone()),
         Expr::Char(c) => Value::Char(*c),
@@ -65,13 +66,10 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
                     let Closure { params, body, env } = c;
                     // println!("params:{:?}\n body:{:?}", params, body);
                     let env = Env::new(Some(env.clone()));
-                    params
-                        .iter()
-                        .zip(args_value.into_iter())
-                        .for_each(|(p, a)| {
-                            env.as_ref().borrow_mut().insert(p.to_string(), a);
-                        });
-                    return eval_ast(&body, env);
+                    params.iter().zip(args_value).for_each(|(p, a)| {
+                        env.as_ref().borrow_mut().insert(p.to_string(), a);
+                    });
+                    eval_ast(&body, env)
                 }
                 Value::Builtin(f) => f(args_value),
                 _ => panic!("not a function"),
@@ -88,7 +86,7 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
     }
 }
 pub fn eval(input: &str) -> Vec<Value> {
-    let tokens = lexer(input);
+    let _tokens = lexer(input);
     // let sexp = parse_sexpr(&tokens);
     // let default_env = Env::new(None);
     // builtins().into_iter().for_each(|(k, v)| {
@@ -112,6 +110,7 @@ mod builtins {
 
     use crate::{num::Number, value::Value};
 
+    type BuiltinFn = fn(Vec<Value>) -> Value;
     fn add(v: Vec<Value>) -> Value {
         let res = v
             .into_iter()
@@ -169,7 +168,7 @@ mod builtins {
             panic!(" invalid argument number")
         }
         match (&v[0], &v[1]) {
-            (Value::Number(a), Value::Number(b)) => return Value::Boolean(a > b),
+            (Value::Number(a), Value::Number(b)) => Value::Boolean(a > b),
             _ => panic!(" unsupport operation"),
         }
     }
@@ -179,7 +178,7 @@ mod builtins {
             panic!(" invalid argument number")
         }
         match (&v[0], &v[1]) {
-            (Value::Number(a), Value::Number(b)) => return Value::Boolean(a < b),
+            (Value::Number(a), Value::Number(b)) => Value::Boolean(a < b),
             _ => panic!(" unsupport operation"),
         }
     }
@@ -196,9 +195,7 @@ mod builtins {
         }
         let v = v[0].clone();
         match &v {
-            Value::Pair(car, _) => {
-                return car.as_ref().clone();
-            }
+            Value::Pair(car, _) => car.as_ref().clone(),
             v => {
                 eprintln!("{:?}", v);
                 panic!()
@@ -211,9 +208,7 @@ mod builtins {
         }
         let v = v[0].clone();
         match &v {
-            Value::Pair(_, cdr) => {
-                return cdr.as_ref().clone();
-            }
+            Value::Pair(_, cdr) => cdr.as_ref().clone(),
 
             v => {
                 eprintln!("{:?}", v);
@@ -225,9 +220,9 @@ mod builtins {
         if v.len() != 2 {
             panic!("")
         }
-        return Value::Boolean(v[0] == v[1]);
+        Value::Boolean(v[0] == v[1])
     }
-    pub fn builtins() -> Vec<(String, fn(Vec<Value>) -> Value)> {
+    pub fn builtins() -> Vec<(String, BuiltinFn)> {
         vec![
             ("+".to_string(), add),
             ("-".to_string(), sub),
