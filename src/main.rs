@@ -7,6 +7,7 @@ pub mod num;
 pub mod sexp;
 pub mod token;
 pub mod value;
+pub mod vm;
 
 use crate::eval::eval;
 use rustyline::DefaultEditor;

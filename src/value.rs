@@ -7,6 +7,7 @@ pub enum Value {
     Number(Number),
     Void,
     Boolean(bool),
+    Symbol(String),
     Str(String),
     Char(char),
     Closure(Closure),
@@ -29,6 +30,7 @@ impl PartialEq for Value {
             (Self::Number(l0), Self::Number(r0)) => l0 == r0,
             (Self::Boolean(l0), Self::Boolean(r0)) => l0 == r0,
             (Self::Str(l0), Self::Str(r0)) => l0 == r0,
+            (Self::Symbol(l0), Self::Symbol(r0)) => l0 == r0,
             (Self::Closure(_), Self::Closure(_)) => false,
             (Self::Builtin(_), Self::Builtin(_)) => false,
             (Self::Pair(l0, l1), Self::Pair(r0, r1)) => l0 == r0 && l1 == r1,
@@ -48,6 +50,7 @@ impl Display for Value {
             Value::Char(c) => write!(f, "#\\{}", c),
             Value::Closure(_) => write!(f, "#<closure>"),
             Value::Builtin(_) => write!(f, "#<builtin>"),
+            Value::Symbol(s) => write!(f, "{}", s),
             Value::Pair(car, cdr) => {
                 write!(f, "(")?;
                 write_pair(car, cdr, f)?;
@@ -79,8 +82,6 @@ fn write_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::rc::Rc;
-
     #[test]
     fn display_number() {
         // assert_eq!(Value::Number(42).to_string(), "42");
@@ -104,9 +105,6 @@ mod tests {
 
     #[test]
     fn display_closure() {
-        use crate::ast::Expr;
-        use crate::env::Env;
-        use std::cell::RefCell;
         // let closure = Closure {
         //     params: vec![],
         //     body: Box::new(Expr::Number(1)),
@@ -138,7 +136,7 @@ mod tests {
 
     #[test]
     fn display_list() {
-        let nil = Rc::new(Value::Nil);
+        // let nil = Rc::new(Value::Nil);
         // let three = Rc::new(Value::Pair(Rc::new(Value::Number(3)), nil.clone()));
         // let two = Rc::new(Value::Pair(Rc::new(Value::Number(2)), three));
         // let one = Rc::new(Value::Pair(Rc::new(Value::Number(1)), two));

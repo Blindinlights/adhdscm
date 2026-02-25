@@ -807,13 +807,13 @@ mod tests {
         reader.read_all().map_err(|e| e.message)
     }
 
-    fn parse_one(src: &str) -> Result<Sexpr, String> {
-        let mut result = parse(src)?;
-        if result.len() != 1 {
-            return Err(format!("Expected 1 expression, got {}", result.len()));
-        }
-        Ok(result.remove(0))
-    }
+    // fn parse_one(src: &str) -> Result<Sexpr, String> {
+    //     let mut result = parse(src)?;
+    //     if result.len() != 1 {
+    //         return Err(format!("Expected 1 expression, got {}", result.len()));
+    //     }
+    //     Ok(result.remove(0))
+    // }
 
     #[test]
     fn test_basic_lists() {
@@ -931,6 +931,11 @@ mod tests {
     fn test_quote_forms() {
         let result = parse("'a").unwrap();
         assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+        dbg!(&result[0]);
+
+        let result = parse("'()").unwrap();
+        assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));
+        // dbg!(&result[0]);
 
         let result = parse("`a").unwrap();
         assert!(matches!(result[0].kind, SexprKind::Pair(_, _)));

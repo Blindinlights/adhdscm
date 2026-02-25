@@ -8,6 +8,10 @@ pub enum Expr {
     Symbol(String),
     Boolean(bool),
     Number(Number),
+    Quote(Box<Sexpr>),
+    Quasiquote(Box<Sexpr>),
+    Unquote(Box<Sexpr>),
+    UnquoteSplicing(Box<Sexpr>),
     Char(char),
     Str(String),
     If(Box<IfExpr>),
@@ -30,7 +34,10 @@ pub struct DefineExpr {
     pub value: Expr,
 }
 #[derive(Debug, Clone)]
-pub struct LetExpr {}
+pub struct LetExpr {
+    pub bindings: Vec<(String, Expr)>,
+    pub body: Expr,
+}
 #[derive(Debug, Clone)]
 pub struct ApplyExpr {
     pub func: Expr,
@@ -49,9 +56,19 @@ pub fn parse_ast(sexpr: &Sexpr) -> Result<Expr, ParseError> {
                 let ret = match s.as_str() {
                     "if" => parse_if(cdr),
 
+                    "let" => parse_let(car, cdr),
+
                     "define" => parse_define(car, cdr),
 
                     "lambda" => parse_lambda(car, cdr),
+
+                    "quote" => parse_quote(cdr),
+
+                    "unquote" => parse_unquote(cdr),
+
+                    "quasiquote" => parse_quasiquote(cdr),
+
+                    "unquote-splicing" => parse_unquote_splicing(cdr),
 
                     _ => parse_apply(car, cdr),
                 };
@@ -190,6 +207,55 @@ fn parse_lambda(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
     Ok(Expr::Lambda(Box::new(LambdaExpr { args, body })))
 }
 
+fn parse_let(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(bindings_sexp, body_sexp) = &cdr.kind else {
+        return Err(ParseError::new("let expects bindings and body", car.span));
+    };
+
+    let mut bindings = Vec::new();
+    let mut current_binding = bindings_sexp.clone();
+    while let SexprKind::Pair(binding, rest) = current_binding.kind {
+        let SexprKind::Pair(var_sexp, val_sexp) = &binding.kind else {
+            return Err(ParseError::new(
+                "invalid binding format in let",
+                binding.span,
+            ));
+        };
+        let SexprKind::Symbol(var_name) = &var_sexp.kind else {
+            return Err(ParseError::new(
+                "expected identifier in let binding",
+                var_sexp.span,
+            ));
+        };
+        let SexprKind::Pair(val_expr_sexp, tail) = &val_sexp.kind else {
+            return Err(ParseError::new(
+                "invalid binding format in let",
+                binding.span,
+            ));
+        };
+        if !matches!(tail.kind, SexprKind::Nil) {
+            return Err(ParseError::new("binding expects single value", tail.span));
+        }
+
+        bindings.push((var_name.clone(), parse_ast(val_expr_sexp)?));
+        current_binding = rest;
+    }
+
+    let body = match &body_sexp.kind {
+        SexprKind::Pair(expr, tail) => {
+            if !matches!(tail.kind, SexprKind::Nil) {
+                return Err(ParseError::new("let expects single body", tail.span));
+            }
+            parse_ast(expr)?
+        }
+        _ => {
+            return Err(ParseError::new("let expects body", body_sexp.span));
+        }
+    };
+
+    Ok(Expr::Let(Box::new(LetExpr { bindings, body })))
+}
+
 fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
     let func = parse_ast(car)?;
     let mut args = vec![];
@@ -205,6 +271,65 @@ fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
     Ok(Expr::Apply(Box::new(ApplyExpr { func, args })))
 }
 
+fn parse_quote(cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(lit, rest) = &cdr.kind else {
+        return Err(ParseError::new("quote expects a single value", cdr.span));
+    };
+
+    if !matches!(rest.kind, SexprKind::Nil) {
+        return Err(ParseError::new("quote expects a single value", rest.span));
+    }
+
+    Ok(Expr::Quote(Box::new((**lit).clone())))
+}
+
+fn parse_quasiquote(cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(lit, rest) = &cdr.kind else {
+        return Err(ParseError::new(
+            "quasiquote expects a single value",
+            cdr.span,
+        ));
+    };
+
+    if !matches!(rest.kind, SexprKind::Nil) {
+        return Err(ParseError::new(
+            "quasiquote expects a single value",
+            rest.span,
+        ));
+    }
+
+    Ok(Expr::Quasiquote(Box::new((**lit).clone())))
+}
+
+fn parse_unquote(cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(lit, rest) = &cdr.kind else {
+        return Err(ParseError::new("unquote expects a single value", cdr.span));
+    };
+
+    if !matches!(rest.kind, SexprKind::Nil) {
+        return Err(ParseError::new("unquote expects a single value", rest.span));
+    }
+
+    Ok(Expr::Unquote(Box::new((**lit).clone())))
+}
+
+fn parse_unquote_splicing(cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(lit, rest) = &cdr.kind else {
+        return Err(ParseError::new(
+            "unquote-splicing expects a single value",
+            cdr.span,
+        ));
+    };
+
+    if !matches!(rest.kind, SexprKind::Nil) {
+        return Err(ParseError::new(
+            "unquote-splicing expects a single value",
+            rest.span,
+        ));
+    }
+
+    Ok(Expr::UnquoteSplicing(Box::new((**lit).clone())))
+}
 #[cfg(test)]
 mod tests {
     use crate::lexer::Lexer;
@@ -289,5 +414,17 @@ mod tests {
         let sexpr = parse_one("(f . x)").unwrap();
         let err = super::parse_ast(&sexpr).unwrap_err();
         assert!(err.message.contains("proper list"));
+    }
+
+    #[test]
+    fn test_let() {
+        let sexpr = parse_one("(let ((x 1) (y 2)) (+ x y))").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Let(let_expr) = ast else {
+            panic!("expected let expr");
+        };
+        assert_eq!(let_expr.bindings.len(), 2);
+        assert_eq!(let_expr.bindings[0].0, "x");
+        assert_eq!(let_expr.bindings[1].0, "y");
     }
 }
