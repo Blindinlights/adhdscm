@@ -8,6 +8,7 @@ pub enum Value {
     Void,
     Boolean(bool),
     Str(String),
+    Char(char),
     Closure(Closure),
     Builtin(fn(Vec<Value>) -> Value),
     Pair(Rc<Value>, Rc<Value>),
@@ -42,6 +43,7 @@ impl Display for Value {
             Value::Boolean(true) => write!(f, "#t"),
             Value::Boolean(false) => write!(f, "#f"),
             Value::Str(s) => write!(f, "\"{}\"", s),
+            Value::Char(c) => write!(f, "#\\{}", c),
             Value::Closure(_) => write!(f, "#<closure>"),
             Value::Builtin(_) => write!(f, "#<builtin>"),
             Value::Pair(car, cdr) => {

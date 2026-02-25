@@ -20,6 +20,8 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Value {
             .get(&s)
             .expect(&format!("Unkown symbol:{}", s)),
         Expr::Number(i) => Value::Number(i.clone()),
+        Expr::Str(s) => Value::Str(s.clone()),
+        Expr::Char(c) => Value::Char(*c),
         Expr::If(if_expr) => {
             let IfExpr {
                 cond,

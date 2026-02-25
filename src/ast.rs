@@ -8,6 +8,8 @@ pub enum Expr {
     Symbol(String),
     Boolean(bool),
     Number(Number),
+    Char(char),
+    Str(String),
     If(Box<IfExpr>),
     Let(Box<LetExpr>),
     Lambda(Box<LambdaExpr>),
@@ -55,7 +57,7 @@ pub fn parse_ast(sexpr: &Sexpr) -> Result<Expr, ParseError> {
                 };
                 return ret;
             }
-            todo!()
+            parse_apply(car, cdr)
         }
         SexprKind::Vector(sexprs) => {
             let res: Result<Vec<_>, _> = sexprs.iter().map(parse_ast).collect();
@@ -65,23 +67,33 @@ pub fn parse_ast(sexpr: &Sexpr) -> Result<Expr, ParseError> {
         SexprKind::Symbol(s) => Ok(Expr::Symbol(s.clone())),
         SexprKind::Boolean(b) => Ok(Expr::Boolean(*b)),
         SexprKind::Number(number) => Ok(Expr::Number(number.clone())),
-        SexprKind::Char(_) => todo!(),
-        SexprKind::Nil => todo!(),
-        SexprKind::String(_) => todo!(),
-        _ => todo!(),
+        SexprKind::Char(c) => Ok(Expr::Char(*c)),
+        SexprKind::Nil => Ok(Expr::Nil),
+        SexprKind::String(s) => Ok(Expr::Str(s.clone())),
+        #[allow(unreachable_patterns)]
+        _ => Err(ParseError::new("unsupported expression", sexpr.span)),
     }
 }
 fn parse_if(cdr: &Sexpr) -> Result<Expr, ParseError> {
     match &cdr.kind {
         SexprKind::Pair(cond, branch) => match &branch.kind {
-            SexprKind::Pair(then_branch, else_branch) => {
+            SexprKind::Pair(then_branch, rest) => {
                 let cond = parse_ast(&cond)?;
                 let then_branch = parse_ast(&then_branch)?;
-                let else_branch = parse_ast(&else_branch)?;
-                let else_branch = if matches!(else_branch, Expr::Nil) {
-                    None
-                } else {
-                    Some(else_branch)
+                let else_branch = match &rest.kind {
+                    SexprKind::Nil => None,
+                    SexprKind::Pair(else_branch, tail) => {
+                        if !matches!(tail.kind, SexprKind::Nil) {
+                            return Err(ParseError::new(
+                                "if expr has too many branches",
+                                tail.span,
+                            ));
+                        }
+                        Some(parse_ast(&else_branch)?)
+                    }
+                    _ => {
+                        return Err(ParseError::new("if expr missing else branch", rest.span));
+                    }
                 };
                 return Ok(Expr::If(Box::new(IfExpr {
                     cond,
@@ -103,7 +115,17 @@ fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
         SexprKind::Pair(head, body) => match &head.kind {
             SexprKind::Symbol(s) => {
                 let id = s.to_owned();
-                let body = parse_ast(&body)?;
+                let body = match &body.kind {
+                    SexprKind::Pair(expr, tail) => {
+                        if !matches!(tail.kind, SexprKind::Nil) {
+                            return Err(ParseError::new("define expects single value", tail.span));
+                        }
+                        parse_ast(&expr)?
+                    }
+                    _ => {
+                        return Err(ParseError::new("define expects value", body.span));
+                    }
+                };
                 return Ok(Expr::Define(Box::new(DefineExpr { id, value: body })));
             }
             SexprKind::Pair(id, args) => {
@@ -122,7 +144,17 @@ fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
                         _ => Err(ParseError::new("lambds expects identifier", s.span)),
                     })
                     .collect::<Result<Vec<String>, ParseError>>()?;
-                let body = parse_ast(&body)?;
+                let body = match &body.kind {
+                    SexprKind::Pair(expr, tail) => {
+                        if !matches!(tail.kind, SexprKind::Nil) {
+                            return Err(ParseError::new("define expects single body", tail.span));
+                        }
+                        parse_ast(&expr)?
+                    }
+                    _ => {
+                        return Err(ParseError::new("define expects body", body.span));
+                    }
+                };
                 let lambda = Expr::Lambda(Box::new(LambdaExpr { args, body }));
                 return Ok(Expr::Define(Box::new(DefineExpr {
                     id: id.clone(),
@@ -152,7 +184,17 @@ fn parse_lambda(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
             _ => Err(ParseError::new("lambds expects identifier", s.span)),
         })
         .collect::<Result<Vec<String>, ParseError>>()?;
-    let body = parse_ast(&body)?;
+    let body = match &body.kind {
+        SexprKind::Pair(expr, tail) => {
+            if !matches!(tail.kind, SexprKind::Nil) {
+                return Err(ParseError::new("lambda expects single body", tail.span));
+            }
+            parse_ast(&expr)?
+        }
+        _ => {
+            return Err(ParseError::new("lambda expects body", body.span));
+        }
+    };
     return Ok(Expr::Lambda(Box::new(LambdaExpr { args, body })));
 }
 
@@ -165,34 +207,95 @@ fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
         args.push(car);
         m = cdr;
     }
+    if !matches!(m.kind, SexprKind::Nil) {
+        return Err(ParseError::new("apply expects a proper list", m.span));
+    }
     return Ok(Expr::Apply(Box::new(ApplyExpr { func, args })));
 }
 
 #[cfg(test)]
 mod tests {
-    // use crate::{ast::parse_ast, token::lexer};
+    use crate::lexer::Lexer;
+    use crate::sexp::Reader;
+
+    fn parse_one(src: &str) -> Result<crate::sexp::Sexpr, String> {
+        let tokens: Vec<_> = Lexer::new(src).collect();
+        let mut reader = Reader::new(src, &tokens);
+        let mut exprs = reader.read_all().map_err(|e| e.message)?;
+        if exprs.len() != 1 {
+            return Err(format!("expected 1 expression, got {}", exprs.len()));
+        }
+        Ok(exprs.remove(0))
+    }
 
     #[test]
-    fn test_ast() {
-        let inputs = [
-            "(1)",
-            "x",
-            "(+ 1 2)",
-            "((func) 1 2)",
-            "(if (> x 0) 1 1)",
-            "(if (if x 1 0) 2 3)",
-            "(define x 10)",
-            "(define (add a b) (+ a b))",
-            "(lambda (x) (+ x x))",
-        ];
-        // inputs
-        //     .into_iter()
-        //     .map(lexer)
-        //     .map(|v| parse_sexpr(&v))
-        //     .flatten()
-        //     .map(|e| parse_ast(&e))
-        //     .for_each(|e| {
-        //         println!("{:?}", e);
-        //     });
+    fn test_if_with_else() {
+        let sexpr = parse_one("(if (> x 0) 1 2)").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        assert!(matches!(ast, super::Expr::If(_)));
+    }
+
+    #[test]
+    fn test_if_without_else() {
+        let sexpr = parse_one("(if (> x 0) 1)").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::If(if_expr) = ast else {
+            panic!("expected if expr");
+        };
+        assert!(if_expr.else_branch.is_none());
+    }
+
+    #[test]
+    fn test_define_value() {
+        let sexpr = parse_one("(define x 10)").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Define(def) = ast else {
+            panic!("expected define expr");
+        };
+        assert_eq!(def.id, "x");
+    }
+
+    #[test]
+    fn test_define_function() {
+        let sexpr = parse_one("(define (add a b) (+ a b))").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Define(def) = ast else {
+            panic!("expected define expr");
+        };
+        assert!(matches!(def.value, super::Expr::Lambda(_)));
+    }
+
+    #[test]
+    fn test_lambda() {
+        let sexpr = parse_one("(lambda (x) (+ x x))").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        assert!(matches!(ast, super::Expr::Lambda(_)));
+    }
+
+    #[test]
+    fn test_char_literal() {
+        let sexpr = parse_one("#\\a").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Char(c) = ast else {
+            panic!("expected char expr");
+        };
+        assert_eq!(c, 'a');
+    }
+
+    #[test]
+    fn test_string_literal() {
+        let sexpr = parse_one("\"hello\"").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Str(s) = ast else {
+            panic!("expected string expr");
+        };
+        assert_eq!(s, "hello");
+    }
+
+    #[test]
+    fn test_apply_requires_proper_list() {
+        let sexpr = parse_one("(f . x)").unwrap();
+        let err = super::parse_ast(&sexpr).unwrap_err();
+        assert!(err.message.contains("proper list"));
     }
 }

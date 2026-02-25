@@ -179,8 +179,37 @@ impl Iterator for Lexer<'_> {
                 _ => Unquote,
             },
             c if c.is_ascii_digit() || is_explicit_sign(c) => {
-                self.literal();
-                Literal
+                if is_explicit_sign(c) {
+                    match self.first() {
+                        None => Identifier,
+                        Some(n) if n == 'i' || n == 'I' => match self.second() {
+                            None => {
+                                self.literal();
+                                Literal
+                            }
+                            Some(s) if is_delimiter(s) => {
+                                self.literal();
+                                Literal
+                            }
+                            _ => {
+                                self.eat_while(is_subsequent);
+                                Identifier
+                            }
+                        },
+                        Some(n) if is_delimiter(n) => Identifier,
+                        Some(n) if is_initial(n) => {
+                            self.eat_while(is_subsequent);
+                            Identifier
+                        }
+                        _ => {
+                            self.literal();
+                            Literal
+                        }
+                    }
+                } else {
+                    self.literal();
+                    Literal
+                }
             }
             c if is_initial(c) => {
                 self.eat_while(is_subsequent);
