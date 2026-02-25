@@ -1,5 +1,6 @@
 pub mod ast;
 pub mod env;
+pub mod error;
 pub mod eval;
 pub mod lexer;
 pub mod num;
@@ -27,15 +28,14 @@ pub fn main() {
                 }
                 rl.add_history_entry(trimmed)
                     .expect("Failed to add history");
-                let result = std::panic::catch_unwind(|| eval(trimmed));
-                match result {
+                match eval(trimmed) {
                     Ok(values) => {
                         for value in values {
                             println!("{:?}", value);
                         }
                     }
-                    Err(_) => {
-                        eprintln!("Evaluation error (panic)");
+                    Err(err) => {
+                        eprintln!("Evaluation error: {}", err);
                     }
                 }
             }

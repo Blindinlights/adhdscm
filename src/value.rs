@@ -1,6 +1,6 @@
 use std::{cell::RefCell, fmt::Display, rc::Rc};
 
-use crate::{ast::Expr, env::Env, num::Number};
+use crate::{ast::Expr, env::Env, error::EvalError, num::Number};
 type P<T> = Rc<RefCell<T>>;
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -10,8 +10,10 @@ pub enum Value {
     Str(String),
     Char(char),
     Closure(Closure),
-    Builtin(fn(Vec<Value>) -> Value),
+    Builtin(fn(Vec<Value>) -> Result<Value, EvalError>),
     Pair(Rc<Value>, Rc<Value>),
+    Vec(Vec<Value>),
+    ByteVec(Vec<u8>),
     Nil,
 }
 #[derive(Debug, Clone)]
@@ -51,6 +53,8 @@ impl Display for Value {
                 write_pair(car, cdr, f)?;
                 write!(f, ")")
             }
+            Value::Vec(v) => write!(f, "{:?}", v),
+            Value::ByteVec(v) => write!(f, "{:?}", v),
             Value::Nil => write!(f, "nil"),
         }
     }
@@ -113,8 +117,8 @@ mod tests {
 
     #[test]
     fn display_builtin() {
-        fn dummy(_: Vec<Value>) -> Value {
-            Value::Void
+        fn dummy(_: Vec<Value>) -> Result<Value, EvalError> {
+            Ok(Value::Void)
         }
         assert_eq!(Value::Builtin(dummy).to_string(), "#<builtin>");
     }

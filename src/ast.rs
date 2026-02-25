@@ -101,13 +101,9 @@ fn parse_if(cdr: &Sexpr) -> Result<Expr, ParseError> {
                     else_branch,
                 })))
             }
-            _ => {
-                Err(ParseError::new("if expr missing then branch", cdr.span))
-            }
+            _ => Err(ParseError::new("if expr missing then branch", cdr.span)),
         },
-        _ => {
-            Err(ParseError::new("if expr missing condition", cdr.span))
-        }
+        _ => Err(ParseError::new("if expr missing condition", cdr.span)),
     }
 }
 fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
@@ -161,13 +157,9 @@ fn parse_define(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
                     value: lambda,
                 })))
             }
-            _ => {
-                Err(ParseError::new("define expects body", car.span))
-            }
+            _ => Err(ParseError::new("define expects body", car.span)),
         },
-        _ => {
-            Err(ParseError::new("define expects body", car.span))
-        }
+        _ => Err(ParseError::new("define expects body", car.span)),
     }
 }
 
