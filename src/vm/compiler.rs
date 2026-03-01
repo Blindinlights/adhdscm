@@ -94,26 +94,24 @@ impl Compiler {
     }
     fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) {
         let arity = args.len();
-        for e in args {
-            self.compile(e);
-        }
         match func {
             Expr::Symbol(s) => match s.as_str() {
                 "+" | "add" => {
-                    assert_eq!(args.len(), 2, "Only binary add supported for now");
-                    self.insts.push(Instruction::new(Add, arity));
+                    todo!("add not implemented");
                 }
                 _ => {
                     self.compile_symbol(s);
-                    self.insts.push(Instruction::new(Call, args.len()));
                 }
             },
             Expr::Lambda(lambda) => {
                 self.compile_lambda(lambda);
-                self.insts.push(Instruction::new(Call, lambda.param.len()));
             }
             _ => unreachable!(),
         }
+        for e in args {
+            self.compile(e);
+        }
+        self.insts.push(Instruction::new(Call, args.len()));
     }
     fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) {
         if !self.locals.is_empty() {

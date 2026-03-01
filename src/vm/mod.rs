@@ -185,6 +185,8 @@ impl VmCore {
                             up_counts: *up_counts,
                         });
                         self.stack.push(v);
+                    } else {
+                        panic!("payload is not Closure")
                     }
                 }
 
