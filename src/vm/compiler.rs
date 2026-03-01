@@ -93,16 +93,20 @@ impl Compiler {
         self.insts[jmp_end_idx].payload = self.insts.len();
     }
     fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) {
-        let arity = args.len();
+        if let Expr::Symbol(s) = func {
+            if matches!(s.as_str(), "+" | "add") {
+                for e in args {
+                    self.compile(e);
+                }
+                self.insts.push(Instruction::new(Add, args.len()));
+                return;
+            }
+        }
+
         match func {
-            Expr::Symbol(s) => match s.as_str() {
-                "+" | "add" => {
-                    todo!("add not implemented");
-                }
-                _ => {
-                    self.compile_symbol(s);
-                }
-            },
+            Expr::Symbol(s) => {
+                self.compile_symbol(s);
+            }
             Expr::Lambda(lambda) => {
                 self.compile_lambda(lambda);
             }

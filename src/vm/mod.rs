@@ -62,21 +62,21 @@ impl VmCore {
                     return Ok(self.stack.pop().unwrap_or(ScmValue::Void));
                 }
                 Add => {
-                    if let Some(op2) = self.stack.pop()
-                        && let Some(op1) = self.stack.pop()
-                    {
-                        let res = match (&op1, &op2) {
-                            (ScmValue::Number(a), ScmValue::Number(b)) => {
-                                ScmValue::Number(a.clone() + b.clone())
+                    let mut sum = crate::num::Number::zero();
+                    for _ in 0..payload {
+                        let v = self.stack.pop().expect("Stack underflow in Add");
+                        match v {
+                            ScmValue::Number(n) => {
+                                sum = sum + n;
                             }
                             _ => {
-                                let s = format!("wrong add oprand, Op1:{:?},Op2:{:?}", op1, op2);
+                                let s = format!("wrong add oprand, Op:{:?}", v);
                                 eprintln!("{s}");
                                 panic!()
                             }
-                        };
-                        self.stack.push(res);
+                        }
                     }
+                    self.stack.push(ScmValue::Number(sum));
                 }
                 Pop => {
                     self.stack.pop();
@@ -239,7 +239,7 @@ mod tests {
         let insts = build_insts(vec![
             (Opcode::Const, 0),
             (Opcode::Const, 1),
-            (Opcode::Add, 0),
+            (Opcode::Add, 2),
             (Opcode::Halt, 0),
         ]);
         let consts = vec![
@@ -276,28 +276,28 @@ mod tests {
     #[test]
     #[allow(unreachable_code, unused_variables)]
     fn test_call_return() {
-        let closure = build_insts(vec![
-            (LoadLocal, 0),
-            (LoadLocal, 1),
-            (Opcode::Add, 0),
-            (Return, 0),
-        ]);
-        let foo = String::from("foo");
-        let closure = todo!();
-        let closure = ScmValue::Closure(closure);
-
         let insts = build_insts(vec![
             (Const, 1),
             (StoreGlobal, 0),
+            (LoadGlobal, 0),
             (Const, 2),
             (Const, 3),
-            (LoadGlobal, 0),
             (Call, 2),
             (Halt, 0),
+            (LoadLocal, 0),
+            (LoadLocal, 1),
+            (Opcode::Add, 2),
+            (Return, 0),
         ]);
+        let closure = Closure {
+            arity: 2,
+            ip: 7,
+            upvalues: None,
+            up_counts: 0,
+        };
         let consts = vec![
             ScmValue::Symbol("f".into()),
-            closure,
+            ScmValue::Closure(closure),
             ScmValue::Number(Number::from_int(5)),
             ScmValue::Number(Number::from_int(6)),
         ];
@@ -396,11 +396,50 @@ mod tests {
     }
 
     #[test]
+    fn test_vm_exec_pop_opcode() {
+        let insts = build_insts(vec![(Const, 0), (Pop, 0), (Const, 1), (Halt, 0)]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(1)),
+            ScmValue::Number(Number::from_int(2)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(2)));
+    }
+
+    #[test]
     fn test_vm_exec_nil_opcode() {
         let insts = build_insts(vec![(Nil, 0), (Halt, 0)]);
         let consts = build_consts(vec![]);
         let result = run_vm(insts, consts);
         assert_eq!(result, ScmValue::Nil);
+    }
+
+    #[test]
+    fn test_vm_exec_new_closure_with_upvalues() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Const, 1),
+            (NewClosure, 2),
+            (Call, 0),
+            (Halt, 0),
+            (LoadUpValue, 0),
+            (LoadUpValue, 1),
+            (Add, 2),
+            (Return, 0),
+        ]);
+        let closure = Closure {
+            arity: 0,
+            ip: 5,
+            upvalues: None,
+            up_counts: 2,
+        };
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(3)),
+            ScmValue::Number(Number::from_int(4)),
+            ScmValue::Closure(closure),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(7)));
     }
 
     #[test]
