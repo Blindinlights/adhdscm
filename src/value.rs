@@ -1,6 +1,6 @@
 use std::{cell::RefCell, fmt::Display, rc::Rc};
 
-use crate::{ast::Expr, env::Env, error::EvalError, num::Number};
+use crate::{ast::Expr, env::Env, error::EvalError, num::Number, vm::Instruction};
 type P<T> = Rc<RefCell<T>>;
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -21,6 +21,7 @@ pub enum Value {
 pub struct Closure {
     pub params: Vec<String>,
     pub body: Box<Expr>,
+    pub byte_code: Vec<Instruction>,
     pub env: P<Env>,
 }
 

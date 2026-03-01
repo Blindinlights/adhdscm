@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use crate::{
-    ast::{parse_ast, ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr},
+    ast::{ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr, parse_ast},
     env::Env,
     error::EvalError,
     sexp::{Reader, Sexpr, SexprKind},
@@ -25,9 +25,7 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> 
         Expr::Char(c) => Ok(Value::Char(*c)),
         Expr::Quote(sexpr) => Ok(quote_to_value(sexpr)?),
         Expr::Quasiquote(sexpr) => eval_quasiquote(sexpr, env, 1),
-        Expr::Unquote(_) => Err(EvalError::Reason(
-            "unquote outside quasiquote".to_string(),
-        )),
+        Expr::Unquote(_) => Err(EvalError::Reason("unquote outside quasiquote".to_string())),
         Expr::UnquoteSplicing(_) => Err(EvalError::Reason(
             "unquote-splicing outside quasiquote".to_string(),
         )),
@@ -65,6 +63,7 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> 
             let closure = Closure {
                 params: args.clone(),
                 body: Box::new(body.clone()),
+                byte_code: vec![],
                 env,
             };
             Ok(Value::Closure(closure))
@@ -78,7 +77,9 @@ pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> 
                 .collect::<Result<Vec<_>, _>>()?;
             match func {
                 Value::Closure(c) => {
-                    let Closure { params, body, env } = c;
+                    let Closure {
+                        params, body, env, ..
+                    } = c;
                     // println!("params:{:?}\n body:{:?}", params, body);
                     let env = Env::new(Some(env.clone()));
                     params.iter().zip(args_value).for_each(|(p, a)| {
@@ -133,11 +134,7 @@ fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
     }
 }
 
-fn eval_quasiquote(
-    sexpr: &Sexpr,
-    env: Rc<RefCell<Env>>,
-    depth: usize,
-) -> Result<Value, EvalError> {
+fn eval_quasiquote(sexpr: &Sexpr, env: Rc<RefCell<Env>>, depth: usize) -> Result<Value, EvalError> {
     match &sexpr.kind {
         SexprKind::Pair(_, _) => eval_quasiquote_pair(sexpr, env, depth),
         SexprKind::Vector(items) => eval_quasiquote_vector(items, env, depth),
@@ -564,10 +561,7 @@ mod tests {
 
     #[test]
     fn eval_quote() {
-        let values = eval(
-            r#"'a '(1 (2 3) 4) '#(1 2) '#u8(1 2 255) '"hi" '42 '(+ 1 2)"#,
-        )
-        .unwrap();
+        let values = eval(r#"'a '(1 (2 3) 4) '#(1 2) '#u8(1 2 255) '"hi" '42 '(+ 1 2)"#).unwrap();
         assert_eq!(values[0], Value::Symbol("a".to_string()));
         assert_eq!(values[1].to_string(), "(1 (2 3) 4)");
         assert_eq!(values[2], Value::Vec(vec![int_value(1), int_value(2)]));
@@ -586,13 +580,16 @@ mod tests {
         assert_eq!(values[0].to_string(), "(1 2 3 4)");
 
         let values = eval("`#(1 ,(+ 2 3) ,@(cons 4 (cons 5 nil)) 6)").unwrap();
-        assert_eq!(values[0], Value::Vec(vec![
-            int_value(1),
-            int_value(5),
-            int_value(4),
-            int_value(5),
-            int_value(6),
-        ]));
+        assert_eq!(
+            values[0],
+            Value::Vec(vec![
+                int_value(1),
+                int_value(5),
+                int_value(4),
+                int_value(5),
+                int_value(6),
+            ])
+        );
     }
 
     #[test]
