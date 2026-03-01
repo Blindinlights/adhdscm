@@ -177,6 +177,7 @@ impl VmCore {
                         for _ in 0..*up_counts {
                             upvalues.push(self.stack.pop().expect("Stack Undeflow"));
                         }
+                        upvalues.reverse();
                         let v = ScmValue::Closure(Closure {
                             arity: *arity,
                             ip: *ip,
@@ -184,6 +185,8 @@ impl VmCore {
                             up_counts: *up_counts,
                         });
                         self.stack.push(v);
+                    } else {
+                        panic!("payload is not Closure")
                     }
                 }
 
