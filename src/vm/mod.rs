@@ -90,6 +90,9 @@ impl VmCore {
                 Void => {
                     self.stack.push(ScmValue::Void);
                 }
+                Nil => {
+                    self.stack.push(ScmValue::Nil);
+                }
                 Jmp => {
                     self.ip = payload;
                 }
@@ -150,12 +153,12 @@ impl VmCore {
                     self.stack.push(ret_v);
                 }
                 LoadLocal => {
-                    let v = self.stack[self.sp + payload].clone();
+                    let v = self.stack[self.sp + payload + 1].clone();
                     self.stack.push(v);
                 }
                 StoreLocal => {
                     let v = self.stack.pop().expect("Satck Underflow");
-                    self.stack[self.sp + payload] = v;
+                    self.stack[self.sp + payload + 1] = v;
                 }
                 LoadUpValue => {
                     let upvalues = self.upvalues.as_ref().expect("Load up values in closure");
@@ -390,5 +393,40 @@ mod tests {
         ]);
         let result = run_vm(insts, consts);
         assert_eq!(result, ScmValue::Number(Number::from_int(40)));
+    }
+
+    #[test]
+    fn test_vm_exec_nil_opcode() {
+        let insts = build_insts(vec![(Nil, 0), (Halt, 0)]);
+        let consts = build_consts(vec![]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Nil);
+    }
+
+    #[test]
+    fn test_vm_call_local_offsets() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Const, 1),
+            (Call, 1),
+            (Halt, 0),
+            (Const, 2),
+            (StoreLocal, 0),
+            (LoadLocal, 0),
+            (Return, 0),
+        ]);
+        let closure = Closure {
+            arity: 1,
+            ip: 4,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let consts = build_consts(vec![
+            ScmValue::Closure(closure),
+            ScmValue::Number(Number::from_int(7)),
+            ScmValue::Number(Number::from_int(99)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(99)));
     }
 }
