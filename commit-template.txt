@@ -1,0 +1,10 @@
+<type>(<scope>): <subject>
+
+Why:
+- <why>
+
+What:
+- <what>
+
+Closes #<issue>
+BREAKING CHANGE: <details>
