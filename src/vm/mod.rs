@@ -215,7 +215,7 @@ mod tests {
     fn build_insts(pairs: Vec<(Opcode, usize)>) -> Vec<Instruction> {
         pairs
             .into_iter()
-            .map(|(op, payload)| Instruction { op, payload })
+            .map(|(op, payload)| Instruction::new(op, payload))
             .collect()
     }
 
@@ -230,24 +230,12 @@ mod tests {
 
     #[test]
     fn test_add_opcode() {
-        let insts = vec![
-            Instruction {
-                op: Opcode::Const,
-                payload: 0,
-            },
-            Instruction {
-                op: Opcode::Const,
-                payload: 1,
-            },
-            Instruction {
-                op: Opcode::Add,
-                payload: 0,
-            },
-            Instruction {
-                op: Opcode::Halt,
-                payload: 0,
-            },
-        ];
+        let insts = build_insts(vec![
+            (Opcode::Const, 0),
+            (Opcode::Const, 1),
+            (Opcode::Add, 0),
+            (Opcode::Halt, 0),
+        ]);
         let consts = vec![
             ScmValue::Number(Number::from_inexact(3.0)),
             ScmValue::Number(Number::from_inexact(5.0)),
@@ -259,40 +247,16 @@ mod tests {
 
     #[test]
     fn test_define_and_if() {
-        let insts = vec![
-            Instruction {
-                op: Opcode::False,
-                payload: 0,
-            },
-            Instruction {
-                op: Opcode::StoreGlobal,
-                payload: 0,
-            },
-            Instruction {
-                op: Opcode::LoadGlobal,
-                payload: 0,
-            },
-            Instruction {
-                op: Opcode::JmpIfFalse,
-                payload: 6,
-            },
-            Instruction {
-                op: Opcode::Const,
-                payload: 1,
-            },
-            Instruction {
-                op: Opcode::Jmp,
-                payload: 7,
-            },
-            Instruction {
-                op: Opcode::Const,
-                payload: 2,
-            },
-            Instruction {
-                op: Opcode::Halt,
-                payload: 0,
-            },
-        ];
+        let insts = build_insts(vec![
+            (Opcode::False, 0),
+            (Opcode::StoreGlobal, 0),
+            (Opcode::LoadGlobal, 0),
+            (Opcode::JmpIfFalse, 6),
+            (Opcode::Const, 1),
+            (Opcode::Jmp, 7),
+            (Opcode::Const, 2),
+            (Opcode::Halt, 0),
+        ]);
         let consts = vec![
             ScmValue::Symbol("x".to_string()),
             ScmValue::Number(Number::from_inexact(1.0)),
@@ -306,58 +270,25 @@ mod tests {
     #[test]
     #[allow(unreachable_code, unused_variables)]
     fn test_call_return() {
-        let closure = vec![
-            Instruction {
-                op: LoadLocal,
-                payload: 0,
-            },
-            Instruction {
-                op: LoadLocal,
-                payload: 1,
-            },
-            Instruction {
-                op: Opcode::Add,
-                payload: 0,
-            },
-            Instruction {
-                op: Return,
-                payload: 0,
-            },
-        ];
+        let closure = build_insts(vec![
+            (LoadLocal, 0),
+            (LoadLocal, 1),
+            (Opcode::Add, 0),
+            (Return, 0),
+        ]);
         let foo = String::from("foo");
         let closure = todo!();
         let closure = ScmValue::Closure(closure);
 
-        let insts = vec![
-            Instruction {
-                op: Const,
-                payload: 1,
-            },
-            Instruction {
-                op: StoreGlobal,
-                payload: 0,
-            },
-            Instruction {
-                op: Const,
-                payload: 2,
-            },
-            Instruction {
-                op: Const,
-                payload: 3,
-            },
-            Instruction {
-                op: LoadGlobal,
-                payload: 0,
-            },
-            Instruction {
-                op: Call,
-                payload: 2,
-            },
-            Instruction {
-                op: Halt,
-                payload: 0,
-            },
-        ];
+        let insts = build_insts(vec![
+            (Const, 1),
+            (StoreGlobal, 0),
+            (Const, 2),
+            (Const, 3),
+            (LoadGlobal, 0),
+            (Call, 2),
+            (Halt, 0),
+        ]);
         let consts = vec![
             ScmValue::Symbol("f".into()),
             closure,

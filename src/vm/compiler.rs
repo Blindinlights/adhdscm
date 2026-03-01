@@ -40,10 +40,7 @@ impl Compiler {
     pub fn compile(&mut self, expr: &Expr) {
         if let Some(v) = expr_to_const(expr) {
             let idx = self.add_const(v);
-            self.insts.push(Instruction {
-                op: Const,
-                payload: idx,
-            });
+            self.insts.push(Instruction::new(Const, idx));
         } else {
             #[allow(unused_variables)]
             match expr {
@@ -60,16 +57,11 @@ impl Compiler {
                     self.compile_define(define_expr);
                 }
                 Expr::Nil => {
-                    self.insts.push(Instruction {
-                        op: Nil,
-                        payload: 0,
-                    });
+                    self.insts.push(Instruction::new(Nil, 0));
                 }
                 Expr::Boolean(b) => {
-                    self.insts.push(Instruction {
-                        op: if *b { True } else { False },
-                        payload: 0,
-                    });
+                    self.insts
+                        .push(Instruction::new(if *b { True } else { False }, 0));
                 }
                 Expr::Lambda(lambda_expr) => todo!(),
                 Expr::Vector(exprs) => todo!(),
@@ -88,24 +80,15 @@ impl Compiler {
     ) {
         self.compile(cond);
         let jmp_false_idx = self.insts.len();
-        self.insts.push(Instruction {
-            op: JmpIfFalse,
-            payload: 0,
-        });
+        self.insts.push(Instruction::new(JmpIfFalse, 0));
         self.compile(then_branch);
         let jmp_end_idx = self.insts.len();
-        self.insts.push(Instruction {
-            op: Jmp,
-            payload: 0,
-        });
+        self.insts.push(Instruction::new(Jmp, 0));
         self.insts[jmp_false_idx].payload = self.insts.len();
         if let Some(b) = else_branch {
             self.compile(b);
         } else {
-            self.insts.push(Instruction {
-                op: Void,
-                payload: 0,
-            });
+            self.insts.push(Instruction::new(Void, 0));
         }
         self.insts[jmp_end_idx].payload = self.insts.len();
     }
@@ -118,17 +101,11 @@ impl Compiler {
             Expr::Symbol(s) => match s.as_str() {
                 "+" | "add" => {
                     assert_eq!(args.len(), 2, "Only binary add supported for now");
-                    self.insts.push(Instruction {
-                        op: Add,
-                        payload: arity,
-                    });
+                    self.insts.push(Instruction::new(Add, arity));
                 }
                 _ => {
                     self.compile_symbol(s);
-                    self.insts.push(Instruction {
-                        op: Call,
-                        payload: args.len(),
-                    });
+                    self.insts.push(Instruction::new(Call, args.len()));
                 }
             },
             Expr::Lambda(lambda) => {
@@ -144,10 +121,7 @@ impl Compiler {
         }
         self.compile(value);
         let idx = self.add_const(ScmValue::Symbol(id.clone()));
-        self.insts.push(Instruction {
-            op: StoreGlobal,
-            payload: idx,
-        });
+        self.insts.push(Instruction::new(StoreGlobal, idx));
     }
     fn compile_lambda(&mut self, LambdaExpr { param: args, body }: &LambdaExpr) {
         let jump_idx = self.insts.len();
