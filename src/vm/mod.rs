@@ -177,6 +177,7 @@ impl VmCore {
                         for _ in 0..*up_counts {
                             upvalues.push(self.stack.pop().expect("Stack Undeflow"));
                         }
+                        upvalues.reverse();
                         let v = ScmValue::Closure(Closure {
                             arity: *arity,
                             ip: *ip,
