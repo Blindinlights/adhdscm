@@ -10,11 +10,12 @@ pub enum Opcode {
     StoreGlobal,
     LoadLocal,
     StoreLocal,
+    LoadUpValue,
 
     Jmp,
     JmpIfFalse,
 
-    Closure,
+    // Closure,
     Call,
     Return,
 
@@ -22,6 +23,7 @@ pub enum Opcode {
     Car,
     Cdr,
 
+    NewClosure,
     Halt,
 
     Add,

@@ -1,8 +1,11 @@
 pub mod compiler;
 pub mod opcode;
-use std::{collections::HashMap, error::Error, fmt::Display, mem::replace};
+use std::{collections::HashMap, error::Error, fmt::Display, rc::Rc};
 
-use crate::{value::ScmValue, vm::opcode::Opcode};
+use crate::{
+    value::{self, Closure, ScmValue},
+    vm::opcode::Opcode,
+};
 
 type Res<T> = Result<T, Box<dyn Error>>;
 #[allow(dead_code)]
@@ -16,13 +19,20 @@ pub struct VmCore {
     /// 全局变量
     globals: HashMap<String, ScmValue>,
     ip: usize,
+    sp: usize,
     stack: Vec<ScmValue>,
     frames: Vec<StackFrame>,
+    upvalues: Option<Rc<Vec<ScmValue>>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
     op: Opcode,
     payload: usize,
+}
+impl Instruction {
+    pub fn new(op: Opcode, payload: usize) -> Self {
+        Self { op, payload }
+    }
 }
 
 impl Display for Instruction {
@@ -34,8 +44,7 @@ impl Display for Instruction {
 pub struct StackFrame {
     ip: usize,
     sp: usize,
-    insts: Vec<Instruction>,
-    func: (),
+    upvalues: Option<Rc<Vec<ScmValue>>>,
 }
 impl VmCore {
     pub fn run(&mut self) -> Res<ScmValue> {
@@ -91,7 +100,7 @@ impl VmCore {
                     }
                 }
                 StoreGlobal => {
-                    let sym = &self.constmap[inst.payload];
+                    let sym = &self.constmap[payload];
                     let v = self.stack.pop().expect("Stack underflow in StoreGlobal");
                     if let ScmValue::Symbol(s) = sym {
                         self.globals.insert(s.clone(), v);
@@ -100,48 +109,82 @@ impl VmCore {
                     }
                 }
                 LoadGlobal => {
-                    if let ScmValue::Symbol(ref s) = self.constmap[inst.payload] {
+                    if let ScmValue::Symbol(ref s) = self.constmap[payload] {
                         let v = self.globals.get(s).expect("Undefine symbol ").clone();
                         self.stack.push(v);
                     } else {
-                        panic!("LoadGlobal payload not symbol");
+                        panic!("LoadGlobal payload is not a symbol");
                     }
                 }
                 Call => {
-                    let v = self.stack.pop().expect("Satck Underflow");
-                    if let ScmValue::Closure(x) = v {
-                        assert!(payload == x.params.len());
-                        let bc = x.byte_code.clone();
-                        let insts = replace(&mut self.insts, bc);
+                    let sp = self.stack.len() - 1 - payload;
+                    let v = self.stack.get(sp).expect("Stack Underflow");
+                    if let ScmValue::Closure(closure) = v {
+                        let value::Closure {
+                            arity,
+                            ip,
+                            upvalues,
+                            ..
+                        } = closure;
+                        assert!(payload == *arity);
                         let frame = StackFrame {
                             ip: self.ip,
-                            sp: self.stack.len() - payload,
-                            insts,
-                            func: (),
+                            sp: self.sp,
+                            upvalues: self.upvalues.take(),
                         };
+                        self.upvalues = upvalues.clone();
                         self.frames.push(frame);
-                        self.ip = 0;
+                        self.sp = sp;
+                        self.ip = *ip;
                     } else {
-                        panic!("Call value is not a Closure");
+                        panic!("Call payload is not a Closure");
                     }
                 }
                 Return => {
                     let ret_v = self.stack.pop().expect("Stack Underflow");
                     let frame = self.frames.pop().expect("Frame ");
-                    self.stack.truncate(frame.sp);
-                    let _ = replace(&mut self.insts, frame.insts);
+                    self.stack.truncate(self.sp);
                     self.ip = frame.ip;
+                    self.sp = frame.sp;
+                    self.upvalues = frame.upvalues;
                     self.stack.push(ret_v);
                 }
                 LoadLocal => {
-                    let frame = self.frames.last().expect("Underflow");
-                    let v = self.stack[frame.sp + payload].clone();
+                    let v = self.stack[self.sp + payload].clone();
                     self.stack.push(v);
                 }
                 StoreLocal => {
-                    let frame = self.frames.last().expect("Underflow");
                     let v = self.stack.pop().expect("Satck Underflow");
-                    self.stack[frame.sp + payload] = v;
+                    self.stack[self.sp + payload] = v;
+                }
+                LoadUpValue => {
+                    let upvalues = self.upvalues.as_ref().expect("Load up values in closure");
+                    let v = upvalues[payload].clone();
+                    self.stack.push(v);
+                }
+
+                NewClosure => {
+                    let v = &self.constmap[payload];
+                    if let ScmValue::Closure(Closure {
+                        arity,
+                        ip,
+                        up_counts,
+                        ..
+                    }) = v
+                    {
+                        let mut upvalues = vec![];
+
+                        for _ in 0..*up_counts {
+                            upvalues.push(self.stack.pop().expect("Stack Undeflow"));
+                        }
+                        let v = ScmValue::Closure(Closure {
+                            arity: *arity,
+                            ip: *ip,
+                            upvalues: Some(Rc::new(upvalues)),
+                            up_counts: *up_counts,
+                        });
+                        self.stack.push(v);
+                    }
                 }
 
                 _ => todo!(),
@@ -153,16 +196,18 @@ impl VmCore {
             constmap,
             insts,
             ip: 0,
+            sp: 0,
             stack: vec![],
             frames: vec![],
             globals: HashMap::new(),
+            upvalues: None,
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::{env::Env, num::Number, value::Closure};
+    use crate::num::Number;
 
     use super::*;
     use crate::vm::Opcode::*;
@@ -259,6 +304,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(unreachable_code, unused_variables)]
     fn test_call_return() {
         let closure = vec![
             Instruction {
@@ -279,12 +325,7 @@ mod tests {
             },
         ];
         let foo = String::from("foo");
-        let closure = Closure {
-            params: vec![foo.clone(), foo.clone()],
-            body: Box::new(crate::ast::Expr::Nil),
-            byte_code: closure,
-            env: Env::new(None),
-        };
+        let closure = todo!();
         let closure = ScmValue::Closure(closure);
 
         let insts = vec![

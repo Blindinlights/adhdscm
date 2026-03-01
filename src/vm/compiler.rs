@@ -1,9 +1,12 @@
 use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr};
+use crate::value::Closure;
 use crate::{ast::Expr, value::ScmValue, vm::Instruction};
 
 pub struct Compiler {
     pub insts: Vec<Instruction>,
     pub consts: Vec<ScmValue>,
+    pub locals: Vec<Vec<String>>,
+    pub frees: Vec<Vec<String>>,
 }
 use crate::vm::Opcode::*;
 #[allow(dead_code)]
@@ -12,12 +15,13 @@ impl Default for Compiler {
         Self::new()
     }
 }
-
 impl Compiler {
     pub fn new() -> Self {
         Self {
             insts: vec![],
             consts: vec![],
+            locals: vec![],
+            frees: vec![],
         }
     }
 
@@ -41,12 +45,19 @@ impl Compiler {
                 payload: idx,
             });
         } else {
+            #[allow(unused_variables)]
             match expr {
                 Expr::If(if_expr) => {
                     self.compile_if(if_expr);
                 }
+                Expr::Symbol(s) => {
+                    self.compile_symbol(s);
+                }
                 Expr::Apply(apply_expr) => {
                     self.compile_apply(apply_expr);
+                }
+                Expr::Define(define_expr) => {
+                    self.compile_define(define_expr);
                 }
                 Expr::Nil => {
                     self.insts.push(Instruction {
@@ -60,7 +71,10 @@ impl Compiler {
                         payload: 0,
                     });
                 }
-                _ => todo!(),
+                Expr::Lambda(lambda_expr) => todo!(),
+                Expr::Vector(exprs) => todo!(),
+                Expr::ByteVec(items) => todo!(),
+                _ => unimplemented!(),
             }
         }
     }
@@ -110,33 +124,93 @@ impl Compiler {
                     });
                 }
                 _ => {
-                    let idx = self.add_const(ScmValue::Symbol(s.clone()));
-                    self.insts.push(Instruction {
-                        op: LoadGlobal,
-                        payload: idx,
-                    });
+                    self.compile_symbol(s);
                     self.insts.push(Instruction {
                         op: Call,
                         payload: args.len(),
                     });
                 }
             },
-            Expr::Lambda(_) => unimplemented!(),
-            _ => todo!(),
+            Expr::Lambda(lambda) => {
+                self.compile_lambda(lambda);
+                self.insts.push(Instruction::new(Call, lambda.param.len()));
+            }
+            _ => unreachable!(),
         }
     }
-    fn compile_define(&mut self, DefineExpr { id: _, value: _ }: &DefineExpr) {
-        todo!()
-    }
-    fn compile_lambda(&mut self, LambdaExpr { args: _, body: _ }: &LambdaExpr) {
-        todo!()
-    }
-    fn compile_symbol(&mut self, sym: String) {
-        let idx = self.add_const(ScmValue::Symbol(sym));
+    fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) {
+        if !self.locals.is_empty() {
+            panic!("define in lambda/let is not allowed")
+        }
+        self.compile(value);
+        let idx = self.add_const(ScmValue::Symbol(id.clone()));
         self.insts.push(Instruction {
-            op: LoadGlobal,
+            op: StoreGlobal,
             payload: idx,
         });
+    }
+    fn compile_lambda(&mut self, LambdaExpr { param: args, body }: &LambdaExpr) {
+        let jump_idx = self.insts.len();
+        self.insts.push(Instruction::new(Jmp, 0));
+
+        self.locals.push(args.clone());
+        self.frees.push(vec![]);
+        let ip = self.insts.len();
+        let arity = args.len();
+        self.compile(body);
+        self.insts.push(Instruction::new(Return, 0));
+
+        let over_body_ip = self.insts.len();
+        self.insts[jump_idx].payload = over_body_ip;
+        self.locals.pop();
+        let current_free = self.frees.pop().expect("free underflow");
+        for sym in &current_free {
+            self.compile_symbol(sym);
+        }
+        let closure = Closure {
+            arity,
+            ip,
+            upvalues: None,
+            up_counts: current_free.len(),
+        };
+        let payload = self.add_const(ScmValue::Closure(closure));
+        self.insts.push(Instruction::new(NewClosure, payload));
+    }
+    fn compile_symbol(&mut self, sym: &String) {
+        if let Some(current_local) = self.locals.last() {
+            //  在当前局部作用域查找
+            if let Some(idx) = current_local.iter().position(|s| s == sym) {
+                self.insts.push(Instruction::new(LoadLocal, idx));
+                return;
+            }
+
+            let current_frees = self.frees.last_mut().unwrap();
+
+            //  在已捕获的自由变量(UpValue)中查找
+            if let Some(idx) = current_frees.iter().position(|s| s == sym) {
+                self.insts.push(Instruction::new(LoadUpValue, idx));
+                return;
+            }
+
+            //  在外层局部作用域中查找
+            let is_in_outer_scope = self
+                .locals
+                .iter()
+                .rev()
+                .skip(1)
+                .any(|scope| scope.iter().any(|s| s == sym));
+
+            if is_in_outer_scope {
+                let idx = current_frees.len();
+                current_frees.push(sym.clone());
+                self.insts.push(Instruction::new(LoadUpValue, idx));
+                return;
+            }
+        }
+
+        //  若无局部作用域, 或在所有局部/外层作用域都未找到, 则作为全局变量处理
+        let idx = self.add_const(ScmValue::Symbol(sym.clone()));
+        self.insts.push(Instruction::new(LoadGlobal, idx));
     }
 }
 fn expr_to_const(expr: &Expr) -> Option<ScmValue> {

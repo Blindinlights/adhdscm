@@ -1,7 +1,6 @@
-use std::{cell::RefCell, fmt::Display, rc::Rc};
+use std::{fmt::Display, rc::Rc};
 
-use crate::{ast::Expr, env::Env, error::EvalError, num::Number, vm::Instruction};
-type P<T> = Rc<RefCell<T>>;
+use crate::{error::EvalError, num::Number};
 pub type ScmValue = Value;
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -20,10 +19,10 @@ pub enum Value {
 }
 #[derive(Debug, Clone)]
 pub struct Closure {
-    pub params: Vec<String>,
-    pub body: Box<Expr>,
-    pub byte_code: Vec<Instruction>,
-    pub env: P<Env>,
+    pub arity: usize,
+    pub ip: usize,
+    pub upvalues: Option<Rc<Vec<ScmValue>>>,
+    pub up_counts: usize,
 }
 
 impl PartialEq for Value {

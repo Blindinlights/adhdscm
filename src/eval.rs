@@ -1,3 +1,4 @@
+#![allow(unused)]
 use std::{cell::RefCell, rc::Rc};
 
 use crate::{
@@ -14,103 +15,105 @@ use crate::{
 //     }
 // }
 pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> {
-    match expr {
-        Expr::Symbol(s) => env
-            .as_ref()
-            .borrow()
-            .get(s)
-            .ok_or_else(|| EvalError::UndefinedSymbol(s.to_string())),
-        Expr::Number(i) => Ok(Value::Number(i.clone())),
-        Expr::Str(s) => Ok(Value::Str(s.clone())),
-        Expr::Char(c) => Ok(Value::Char(*c)),
-        Expr::Quote(sexpr) => Ok(quote_to_value(sexpr)?),
-        Expr::Quasiquote(sexpr) => eval_quasiquote(sexpr, env, 1),
-        Expr::Unquote(_) => Err(EvalError::Reason("unquote outside quasiquote".to_string())),
-        Expr::UnquoteSplicing(_) => Err(EvalError::Reason(
-            "unquote-splicing outside quasiquote".to_string(),
-        )),
-        Expr::If(if_expr) => {
-            let IfExpr {
-                cond,
-                then_branch,
-                else_branch,
-            } = &**if_expr;
-            match eval_ast(cond, env.clone())? {
-                Value::Boolean(false) => {
-                    if let Some(else_branch) = else_branch {
-                        eval_ast(else_branch, env)
-                    } else {
-                        Ok(Value::Void)
-                    }
-                }
-                _ => eval_ast(then_branch, env),
-            }
-        }
-        Expr::Let(let_expr) => {
-            let crate::ast::LetExpr { bindings, body } = &**let_expr;
-            let mut values = Vec::new();
-            for (_, val_expr) in bindings {
-                values.push(eval_ast(val_expr, env.clone())?);
-            }
-            let new_env = Env::new(Some(env.clone()));
-            for ((name, _), val) in bindings.iter().zip(values) {
-                new_env.as_ref().borrow_mut().insert(name.clone(), val);
-            }
-            eval_ast(body, new_env)
-        }
-        Expr::Lambda(lambda_expr) => {
-            let LambdaExpr { args, body } = &**lambda_expr;
-            let closure = Closure {
-                params: args.clone(),
-                body: Box::new(body.clone()),
-                byte_code: vec![],
-                env,
-            };
-            Ok(Value::Closure(closure))
-        }
-        Expr::Apply(apply_expr) => {
-            let ApplyExpr { func, args } = &**apply_expr;
-            let func = eval_ast(func, env.clone())?;
-            let args_value = args
-                .iter()
-                .map(|e| eval_ast(e, env.clone()))
-                .collect::<Result<Vec<_>, _>>()?;
-            match func {
-                Value::Closure(c) => {
-                    let Closure {
-                        params, body, env, ..
-                    } = c;
-                    // println!("params:{:?}\n body:{:?}", params, body);
-                    let env = Env::new(Some(env.clone()));
-                    params.iter().zip(args_value).for_each(|(p, a)| {
-                        env.as_ref().borrow_mut().insert(p.to_string(), a);
-                    });
-                    eval_ast(&body, env)
-                }
-                Value::Builtin(f) => f(args_value),
-                _ => Err(EvalError::NotAFunction(func.to_string())),
-            }
-        }
-        Expr::Define(define_expr) => {
-            let DefineExpr { id, value } = &**define_expr;
-            let v = eval_ast(value, env.clone())?;
-            env.as_ref().borrow_mut().insert(id.clone(), v);
+    todo!()
+    //     match expr {
+    //         Expr::Symbol(s) => env
+    //             .as_ref()
+    //             .borrow()
+    //             .get(s)
+    //             .ok_or_else(|| EvalError::UndefinedSymbol(s.to_string())),
+    //         Expr::Number(i) => Ok(Value::Number(i.clone())),
+    //         Expr::Str(s) => Ok(Value::Str(s.clone())),
+    //         Expr::Char(c) => Ok(Value::Char(*c)),
+    //         Expr::Quote(sexpr) => Ok(quote_to_value(sexpr)?),
+    //         Expr::Quasiquote(sexpr) => eval_quasiquote(sexpr, env, 1),
+    //         Expr::Unquote(_) => Err(EvalError::Reason("unquote outside quasiquote".to_string())),
+    //         Expr::UnquoteSplicing(_) => Err(EvalError::Reason(
+    //             "unquote-splicing outside quasiquote".to_string(),
+    //         )),
+    //         Expr::If(if_expr) => {
+    //             let IfExpr {
+    //                 cond,
+    //                 then_branch,
+    //                 else_branch,
+    //             } = &**if_expr;
+    //             match eval_ast(cond, env.clone())? {
+    //                 Value::Boolean(false) => {
+    //                     if let Some(else_branch) = else_branch {
+    //                         eval_ast(else_branch, env)
+    //                     } else {
+    //                         Ok(Value::Void)
+    //                     }
+    //                 }
+    //                 _ => eval_ast(then_branch, env),
+    //             }
+    //         }
+    //         Expr::Let(let_expr) => {
+    //             let crate::ast::LetExpr { bindings, body } = &**let_expr;
+    //             let mut values = Vec::new();
+    //             for (_, val_expr) in bindings {
+    //                 values.push(eval_ast(val_expr, env.clone())?);
+    //             }
+    //             let new_env = Env::new(Some(env.clone()));
+    //             for ((name, _), val) in bindings.iter().zip(values) {
+    //                 new_env.as_ref().borrow_mut().insert(name.clone(), val);
+    //             }
+    //             eval_ast(body, new_env)
+    //         }
+    //         Expr::Lambda(lambda_expr) => {
+    //             // let LambdaExpr { args, body } = &**lambda_expr;
+    //             // let closure = Closure {
+    //             //     params: args.clone(),
+    //             //     body: Box::new(body.clone()),
+    //             //     byte_code: vec![],
+    //             //     env,
+    //             // };
+    //             // Ok(Value::Closure(closure))
+    //             todo!()
+    //         }
+    //         Expr::Apply(apply_expr) => {
+    //             let ApplyExpr { func, args } = &**apply_expr;
+    //             let func = eval_ast(func, env.clone())?;
+    //             let args_value = args
+    //                 .iter()
+    //                 .map(|e| eval_ast(e, env.clone()))
+    //                 .collect::<Result<Vec<_>, _>>()?;
+    //             match func {
+    //                 Value::Closure(c) => {
+    //                     let Closure {
+    //                         params, body, env, ..
+    //                     } = c;
+    //                     // println!("params:{:?}\n body:{:?}", params, body);
+    //                     let env = Env::new(Some(env.clone()));
+    //                     params.iter().zip(args_value).for_each(|(p, a)| {
+    //                         env.as_ref().borrow_mut().insert(p.to_string(), a);
+    //                     });
+    //                     eval_ast(&body, env)
+    //                 }
+    //                 Value::Builtin(f) => f(args_value),
+    //                 _ => Err(EvalError::NotAFunction(func.to_string())),
+    //             }
+    //         }
+    //         Expr::Define(define_expr) => {
+    //             let DefineExpr { id, value } = &**define_expr;
+    //             let v = eval_ast(value, env.clone())?;
+    //             env.as_ref().borrow_mut().insert(id.clone(), v);
 
-            Ok(Value::Void)
-        }
-        Expr::Nil => Ok(Value::Nil),
-        Expr::Boolean(b) => Ok(Value::Boolean(*b)),
-        Expr::Vector(exprs) => {
-            let res: Result<Vec<_>, _> = exprs
-                .iter()
-                .map(|expr| eval_ast(expr, env.clone()))
-                .collect();
-            Ok(Value::Vec(res?))
-        }
-        Expr::ByteVec(items) => Ok(Value::ByteVec(items.clone())),
-        #[allow(unreachable_patterns)]
-        _ => todo!(),
-    }
+    //             Ok(Value::Void)
+    //         }
+    //         Expr::Nil => Ok(Value::Nil),
+    //         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
+    //         Expr::Vector(exprs) => {
+    //             let res: Result<Vec<_>, _> = exprs
+    //                 .iter()
+    //                 .map(|expr| eval_ast(expr, env.clone()))
+    //                 .collect();
+    //             Ok(Value::Vec(res?))
+    //         }
+    //         Expr::ByteVec(items) => Ok(Value::ByteVec(items.clone())),
+    //         #[allow(unreachable_patterns)]
+    //         _ => todo!(),
+    //     }
 }
 
 fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
@@ -195,13 +198,14 @@ fn eval_quasiquote_list(
         match &current.kind {
             SexprKind::Pair(car, cdr) => {
                 if depth == 1
-                    && let Some(arg) = match_prefixed_form(car, "unquote-splicing") {
-                        let spliced = eval_unquote_arg(arg, env.clone())?;
-                        let mut values = list_to_vec(spliced)?;
-                        items.append(&mut values);
-                        current = cdr;
-                        continue;
-                    }
+                    && let Some(arg) = match_prefixed_form(car, "unquote-splicing")
+                {
+                    let spliced = eval_unquote_arg(arg, env.clone())?;
+                    let mut values = list_to_vec(spliced)?;
+                    items.append(&mut values);
+                    current = cdr;
+                    continue;
+                }
                 let item = eval_quasiquote(car, env.clone(), depth)?;
                 items.push(item);
                 current = cdr;
