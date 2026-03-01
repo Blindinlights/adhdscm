@@ -2,6 +2,7 @@ use std::{cell::RefCell, fmt::Display, rc::Rc};
 
 use crate::{ast::Expr, env::Env, error::EvalError, num::Number, vm::Instruction};
 type P<T> = Rc<RefCell<T>>;
+pub type ScmValue = Value;
 #[derive(Debug, Clone)]
 pub enum Value {
     Number(Number),

@@ -1,10 +1,9 @@
-pub mod complier;
+pub mod compiler;
 pub mod opcode;
-use std::{cell::RefCell, collections::HashMap, error::Error, mem::replace, rc::Rc};
+use std::{collections::HashMap, error::Error, fmt::Display, mem::replace};
 
-use crate::{num::Number, value::Value, vm::opcode::Opcode};
+use crate::{value::ScmValue, vm::opcode::Opcode};
 
-type ScmValue = Value;
 type Res<T> = Result<T, Box<dyn Error>>;
 #[allow(dead_code)]
 pub struct VmCore {
@@ -24,6 +23,12 @@ pub struct VmCore {
 pub struct Instruction {
     op: Opcode,
     payload: usize,
+}
+
+impl Display for Instruction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "({} {})", self.op, self.payload)
+    }
 }
 #[allow(dead_code)]
 pub struct StackFrame {
@@ -45,15 +50,15 @@ impl VmCore {
                     self.stack.push(v);
                 }
                 Halt => {
-                    return Ok(self.stack.pop().unwrap_or(Value::Void));
+                    return Ok(self.stack.pop().unwrap_or(ScmValue::Void));
                 }
                 Add => {
                     if let Some(op2) = self.stack.pop()
                         && let Some(op1) = self.stack.pop()
                     {
                         let res = match (&op1, &op2) {
-                            (Value::Number(a), Value::Number(b)) => {
-                                Value::Number(a.clone() + b.clone())
+                            (ScmValue::Number(a), ScmValue::Number(b)) => {
+                                ScmValue::Number(a.clone() + b.clone())
                             }
                             _ => {
                                 let s = format!("wrong add oprand, Op1:{:?},Op2:{:?}", op1, op2);
@@ -70,8 +75,11 @@ impl VmCore {
                 True => {
                     self.stack.push(ScmValue::Boolean(true));
                 }
-                PushFalse => {
+                False => {
                     self.stack.push(ScmValue::Boolean(false));
+                }
+                Void => {
+                    self.stack.push(ScmValue::Void);
                 }
                 Jmp => {
                     self.ip = payload;
@@ -85,16 +93,18 @@ impl VmCore {
                 StoreGlobal => {
                     let sym = &self.constmap[inst.payload];
                     let v = self.stack.pop().expect("Stack underflow in StoreGlobal");
-                    if let Value::Symbol(s) = sym {
+                    if let ScmValue::Symbol(s) = sym {
                         self.globals.insert(s.clone(), v);
                     } else {
                         panic!("StoreGlobal payload is not a symbol");
                     }
                 }
                 LoadGlobal => {
-                    if let Value::Symbol(ref s) = self.constmap[inst.payload] {
+                    if let ScmValue::Symbol(ref s) = self.constmap[inst.payload] {
                         let v = self.globals.get(s).expect("Undefine symbol ").clone();
                         self.stack.push(v);
+                    } else {
+                        panic!("LoadGlobal payload not symbol");
                     }
                 }
                 Call => {
@@ -152,10 +162,27 @@ impl VmCore {
 
 #[cfg(test)]
 mod tests {
-    use crate::{env::Env, value::Closure};
+    use crate::{env::Env, num::Number, value::Closure};
 
     use super::*;
-    use Opcode::*;
+    use crate::vm::Opcode::*;
+
+    fn build_insts(pairs: Vec<(Opcode, usize)>) -> Vec<Instruction> {
+        pairs
+            .into_iter()
+            .map(|(op, payload)| Instruction { op, payload })
+            .collect()
+    }
+
+    fn build_consts(values: Vec<ScmValue>) -> Vec<ScmValue> {
+        values
+    }
+
+    fn run_vm(insts: Vec<Instruction>, consts: Vec<ScmValue>) -> ScmValue {
+        let mut vm = VmCore::new(insts, consts);
+        vm.run().unwrap()
+    }
+
     #[test]
     fn test_add_opcode() {
         let insts = vec![
@@ -177,19 +204,19 @@ mod tests {
             },
         ];
         let consts = vec![
-            Value::Number(Number::from_inexact(3.0)),
-            Value::Number(Number::from_inexact(5.0)),
+            ScmValue::Number(Number::from_inexact(3.0)),
+            ScmValue::Number(Number::from_inexact(5.0)),
         ];
         let mut vm = VmCore::new(insts, consts);
         let result = vm.run().unwrap();
-        assert_eq!(result, Value::Number(Number::from_inexact(8.0)));
+        assert_eq!(result, ScmValue::Number(Number::from_inexact(8.0)));
     }
 
     #[test]
     fn test_define_and_if() {
         let insts = vec![
             Instruction {
-                op: Opcode::PushFalse,
+                op: Opcode::False,
                 payload: 0,
             },
             Instruction {
@@ -222,13 +249,13 @@ mod tests {
             },
         ];
         let consts = vec![
-            Value::Symbol("x".to_string()),
-            Value::Number(Number::from_inexact(1.0)),
-            Value::Number(Number::from_inexact(2.0)),
+            ScmValue::Symbol("x".to_string()),
+            ScmValue::Number(Number::from_inexact(1.0)),
+            ScmValue::Number(Number::from_inexact(2.0)),
         ];
         let mut vm = VmCore::new(insts, consts);
         let result = vm.run().unwrap();
-        assert_eq!(result, Value::Number(Number::from_inexact(2.0)));
+        assert_eq!(result, ScmValue::Number(Number::from_inexact(2.0)));
     }
 
     #[test]
@@ -291,14 +318,102 @@ mod tests {
             },
         ];
         let consts = vec![
-            Value::Symbol("f".into()),
+            ScmValue::Symbol("f".into()),
             closure,
-            Value::Number(Number::from_int(5)),
-            Value::Number(Number::from_int(6)),
+            ScmValue::Number(Number::from_int(5)),
+            ScmValue::Number(Number::from_int(6)),
         ];
 
         let mut vm = VmCore::new(insts, consts);
         let result = vm.run().unwrap();
-        assert_eq!(result, Value::Number(Number::from_int(11)));
+        assert_eq!(result, ScmValue::Number(Number::from_int(11)));
+    }
+
+    #[test]
+    fn test_vm_exec_if_true_branch() {
+        let insts = build_insts(vec![
+            (True, 0),
+            (JmpIfFalse, 6),
+            (Const, 0),
+            (Const, 1),
+            (Add, 2),
+            (Jmp, 9),
+            (Const, 2),
+            (Const, 3),
+            (Add, 2),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(10)),
+            ScmValue::Number(Number::from_int(20)),
+            ScmValue::Number(Number::from_int(100)),
+            ScmValue::Number(Number::from_int(200)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(30)));
+    }
+
+    #[test]
+    fn test_vm_exec_if_false_branch() {
+        let insts = build_insts(vec![
+            (False, 0),
+            (JmpIfFalse, 6),
+            (Const, 0),
+            (Const, 1),
+            (Add, 2),
+            (Jmp, 9),
+            (Const, 2),
+            (Const, 3),
+            (Add, 2),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(1)),
+            ScmValue::Number(Number::from_int(2)),
+            ScmValue::Number(Number::from_int(3)),
+            ScmValue::Number(Number::from_int(4)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(7)));
+    }
+
+    #[test]
+    fn test_vm_exec_if_no_else_false_cond() {
+        let insts = build_insts(vec![
+            (False, 0),
+            (JmpIfFalse, 6),
+            (Const, 0),
+            (Const, 1),
+            (Add, 2),
+            (Jmp, 7),
+            (Void, 0),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(5)),
+            ScmValue::Number(Number::from_int(5)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Void);
+    }
+
+    #[test]
+    fn test_vm_exec_if_no_else_true_cond() {
+        let insts = build_insts(vec![
+            (True, 0),
+            (JmpIfFalse, 6),
+            (Const, 0),
+            (Const, 1),
+            (Add, 2),
+            (Jmp, 7),
+            (Void, 0),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(15)),
+            ScmValue::Number(Number::from_int(25)),
+        ]);
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(40)));
     }
 }

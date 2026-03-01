@@ -1,10 +1,9 @@
-#[derive(Debug, Clone, Copy)]
+use strum::{AsRefStr, Display};
+#[derive(Debug, Clone, Copy, PartialEq, Display, AsRefStr)]
 #[non_exhaustive]
 pub enum Opcode {
     Const,
     PushNil,
-    Pushture,
-    PushFalse,
     Pop,
 
     LoadGlobal,
@@ -32,4 +31,6 @@ pub enum Opcode {
 
     True,
     False,
+    Void,
+    Nil,
 }
