@@ -194,15 +194,14 @@ fn eval_quasiquote_list(
     loop {
         match &current.kind {
             SexprKind::Pair(car, cdr) => {
-                if depth == 1 {
-                    if let Some(arg) = match_prefixed_form(car, "unquote-splicing") {
+                if depth == 1
+                    && let Some(arg) = match_prefixed_form(car, "unquote-splicing") {
                         let spliced = eval_unquote_arg(arg, env.clone())?;
                         let mut values = list_to_vec(spliced)?;
                         items.append(&mut values);
                         current = cdr;
                         continue;
                     }
-                }
                 let item = eval_quasiquote(car, env.clone(), depth)?;
                 items.push(item);
                 current = cdr;

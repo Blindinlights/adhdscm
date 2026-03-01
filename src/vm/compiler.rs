@@ -7,6 +7,12 @@ pub struct Compiler {
 }
 use crate::vm::Opcode::*;
 #[allow(dead_code)]
+impl Default for Compiler {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Compiler {
     pub fn new() -> Self {
         Self {
