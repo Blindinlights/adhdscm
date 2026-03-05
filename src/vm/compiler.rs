@@ -1,6 +1,8 @@
 use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr};
+use crate::sexp::{Sexpr, SexprKind};
 use crate::value::Closure;
 use crate::{ast::Expr, value::ScmValue, vm::Instruction};
+use std::rc::Rc;
 
 pub struct Compiler {
     pub insts: Vec<Instruction>,
@@ -63,9 +65,10 @@ impl Compiler {
                     self.insts
                         .push(Instruction::new(if *b { True } else { False }, 0));
                 }
-                Expr::Lambda(lambda_expr) => todo!(),
-                Expr::Vector(exprs) => todo!(),
-                Expr::ByteVec(items) => todo!(),
+                Expr::Lambda(lambda_expr) => self.compile_lambda(lambda_expr),
+                Expr::Vector(_) | Expr::ByteVec(_) | Expr::Quote(_) => {
+                    unreachable!("const-capable expressions should be handled by expr_to_const")
+                }
                 _ => unimplemented!(),
             }
         }
@@ -93,25 +96,17 @@ impl Compiler {
         self.insts[jmp_end_idx].payload = self.insts.len();
     }
     fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) {
-        if let Expr::Symbol(s) = func {
-            if matches!(s.as_str(), "+" | "add") {
-                for e in args {
-                    self.compile(e);
-                }
-                self.insts.push(Instruction::new(Add, args.len()));
-                return;
+        if let Expr::Symbol(s) = func
+            && matches!(s.as_str(), "+" | "add")
+        {
+            for e in args {
+                self.compile(e);
             }
+            self.insts.push(Instruction::new(Add, args.len()));
+            return;
         }
 
-        match func {
-            Expr::Symbol(s) => {
-                self.compile_symbol(s);
-            }
-            Expr::Lambda(lambda) => {
-                self.compile_lambda(lambda);
-            }
-            _ => unreachable!(),
-        }
+        self.compile(func);
         for e in args {
             self.compile(e);
         }
@@ -195,7 +190,37 @@ fn expr_to_const(expr: &Expr) -> Option<ScmValue> {
         Expr::Number(number) => Some(Number(number.clone())),
         Expr::Char(c) => Some(Char(*c)),
         Expr::Str(s) => Some(Str(s.clone())),
+        Expr::ByteVec(items) => Some(ByteVec(items.clone())),
+        Expr::Vector(exprs) => exprs
+            .iter()
+            .map(expr_to_const)
+            .collect::<Option<std::vec::Vec<_>>>()
+            .map(Vec),
+        Expr::Quote(sexpr) => sexpr_to_const(sexpr),
         _ => None,
+    }
+}
+
+fn sexpr_to_const(sexpr: &Sexpr) -> Option<ScmValue> {
+    use crate::value::Value::*;
+    match &sexpr.kind {
+        SexprKind::Nil => Some(Nil),
+        SexprKind::Symbol(s) => Some(Symbol(s.clone())),
+        SexprKind::Boolean(b) => Some(Boolean(*b)),
+        SexprKind::Number(n) => Some(Number(n.clone())),
+        SexprKind::Char(c) => Some(Char(*c)),
+        SexprKind::String(s) => Some(Str(s.clone())),
+        SexprKind::ByteVector(items) => Some(ByteVec(items.clone())),
+        SexprKind::Vector(items) => items
+            .iter()
+            .map(sexpr_to_const)
+            .collect::<Option<std::vec::Vec<_>>>()
+            .map(Vec),
+        SexprKind::Pair(car, cdr) => {
+            let car = sexpr_to_const(car)?;
+            let cdr = sexpr_to_const(cdr)?;
+            Some(Pair(Rc::new(car), Rc::new(cdr)))
+        }
     }
 }
 

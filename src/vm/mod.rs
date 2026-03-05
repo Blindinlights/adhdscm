@@ -1,13 +1,14 @@
 pub mod compiler;
 pub mod opcode;
-use std::{collections::HashMap, error::Error, fmt::Display, rc::Rc};
+use std::{collections::HashMap, fmt::Display, rc::Rc};
 
 use crate::{
+    error::EvalError,
     value::{self, Closure, ScmValue},
     vm::opcode::Opcode,
 };
 
-type Res<T> = Result<T, Box<dyn Error>>;
+type Res<T> = Result<T, EvalError>;
 #[allow(dead_code)]
 pub struct VmCore {
     /// constant map
@@ -47,15 +48,45 @@ pub struct StackFrame {
     upvalues: Option<Rc<Vec<ScmValue>>>,
 }
 impl VmCore {
+    fn pop_stack(&mut self, context: &'static str) -> Res<ScmValue> {
+        self.stack
+            .pop()
+            .ok_or_else(|| EvalError::Reason(format!("stack underflow in {}", context)))
+    }
+
+    fn pop_n_numbers(&mut self, n: usize, op_name: &'static str) -> Res<Vec<crate::num::Number>> {
+        let mut values = Vec::with_capacity(n);
+        for _ in 0..n {
+            let value = self.pop_stack(op_name)?;
+            let ScmValue::Number(number) = value else {
+                return Err(EvalError::TypeError {
+                    expected: "number",
+                    got: value.to_string(),
+                });
+            };
+            values.push(number);
+        }
+        values.reverse();
+        Ok(values)
+    }
+
     pub fn run(&mut self) -> Res<ScmValue> {
         use Opcode::*;
         loop {
-            let inst = &self.insts[self.ip];
+            if self.ip >= self.insts.len() {
+                return Err(EvalError::Reason(
+                    "instruction pointer out of bounds".to_string(),
+                ));
+            }
+            let inst = self.insts[self.ip];
             self.ip += 1;
             let payload = inst.payload;
             match inst.op {
                 Const => {
-                    let v = self.constmap[payload].clone();
+                    let v = self.constmap.get(payload).ok_or_else(|| {
+                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
+                    })?;
+                    let v = v.clone();
                     self.stack.push(v);
                 }
                 Halt => {
@@ -64,19 +95,59 @@ impl VmCore {
                 Add => {
                     let mut sum = crate::num::Number::zero();
                     for _ in 0..payload {
-                        let v = self.stack.pop().expect("Stack underflow in Add");
+                        let v = self.pop_stack("Add")?;
                         match v {
                             ScmValue::Number(n) => {
                                 sum = sum + n;
                             }
-                            _ => {
-                                let s = format!("wrong add oprand, Op:{:?}", v);
-                                eprintln!("{s}");
-                                panic!()
+                            other => {
+                                return Err(EvalError::TypeError {
+                                    expected: "number",
+                                    got: other.to_string(),
+                                });
                             }
                         }
                     }
                     self.stack.push(ScmValue::Number(sum));
+                }
+                Sub => {
+                    if payload == 0 {
+                        return Err(EvalError::ArityError {
+                            expected: "at least 1",
+                            got: 0,
+                        });
+                    }
+                    let mut args = self.pop_n_numbers(payload, "Sub")?;
+                    let first = args.remove(0);
+                    let acc = if args.is_empty() {
+                        first.neg()
+                    } else {
+                        args.into_iter().fold(first, |acc, arg| acc - arg)
+                    };
+                    self.stack.push(ScmValue::Number(acc));
+                }
+                Mul => {
+                    let args = self.pop_n_numbers(payload, "Mul")?;
+                    let acc = args
+                        .into_iter()
+                        .fold(crate::num::Number::one(), |acc, arg| acc * arg);
+                    self.stack.push(ScmValue::Number(acc));
+                }
+                Div => {
+                    if payload == 0 {
+                        return Err(EvalError::ArityError {
+                            expected: "at least 1",
+                            got: 0,
+                        });
+                    }
+                    let mut args = self.pop_n_numbers(payload, "Div")?;
+                    let first = args.remove(0);
+                    let acc = if args.is_empty() {
+                        crate::num::Number::one() / first
+                    } else {
+                        args.into_iter().fold(first, |acc, arg| acc / arg)
+                    };
+                    self.stack.push(ScmValue::Number(acc));
                 }
                 Pop => {
                     self.stack.pop();
@@ -97,55 +168,93 @@ impl VmCore {
                     self.ip = payload;
                 }
                 JmpIfFalse => {
-                    let v = self.stack.pop().expect("Empty stack pop");
+                    let v = self.pop_stack("JmpIfFalse")?;
                     if let ScmValue::Boolean(false) = v {
                         self.ip = payload;
                     }
                 }
                 StoreGlobal => {
-                    let sym = &self.constmap[payload];
-                    let v = self.stack.pop().expect("Stack underflow in StoreGlobal");
-                    if let ScmValue::Symbol(s) = sym {
-                        self.globals.insert(s.clone(), v);
+                    let sym = self.constmap.get(payload).ok_or_else(|| {
+                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
+                    })?;
+                    let symbol = if let ScmValue::Symbol(s) = sym {
+                        s.clone()
                     } else {
-                        panic!("StoreGlobal payload is not a symbol");
-                    }
+                        return Err(EvalError::Reason(
+                            "StoreGlobal payload is not a symbol".to_string(),
+                        ));
+                    };
+                    let v = self.pop_stack("StoreGlobal")?;
+                    self.globals.insert(symbol, v);
                 }
                 LoadGlobal => {
-                    if let ScmValue::Symbol(ref s) = self.constmap[payload] {
-                        let v = self.globals.get(s).expect("Undefine symbol ").clone();
+                    let sym = self.constmap.get(payload).ok_or_else(|| {
+                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
+                    })?;
+                    if let ScmValue::Symbol(s) = sym {
+                        let v = self
+                            .globals
+                            .get(s)
+                            .cloned()
+                            .ok_or_else(|| EvalError::UndefinedSymbol(s.clone()))?;
                         self.stack.push(v);
                     } else {
-                        panic!("LoadGlobal payload is not a symbol");
+                        return Err(EvalError::Reason(
+                            "LoadGlobal payload is not a symbol".to_string(),
+                        ));
                     }
                 }
                 Call => {
-                    let sp = self.stack.len() - 1 - payload;
-                    let v = self.stack.get(sp).expect("Stack Underflow");
-                    if let ScmValue::Closure(closure) = v {
-                        let value::Closure {
-                            arity,
-                            ip,
-                            upvalues,
-                            ..
-                        } = closure;
-                        assert!(payload == *arity);
-                        let frame = StackFrame {
-                            ip: self.ip,
-                            sp: self.sp,
-                            upvalues: self.upvalues.take(),
-                        };
-                        self.upvalues = upvalues.clone();
-                        self.frames.push(frame);
-                        self.sp = sp;
-                        self.ip = *ip;
-                    } else {
-                        panic!("Call payload is not a Closure");
+                    if self.stack.len() < payload + 1 {
+                        return Err(EvalError::Reason("stack underflow in Call".to_string()));
+                    }
+                    let call_sp = self.stack.len() - 1 - payload;
+                    let callee =
+                        self.stack.get(call_sp).cloned().ok_or_else(|| {
+                            EvalError::Reason("stack underflow in Call".to_string())
+                        })?;
+
+                    match callee {
+                        ScmValue::Closure(closure) => {
+                            let value::Closure {
+                                arity,
+                                ip,
+                                upvalues,
+                                ..
+                            } = closure;
+                            if payload != arity {
+                                return Err(EvalError::ArityError {
+                                    expected: "closure arity",
+                                    got: payload,
+                                });
+                            }
+                            let frame = StackFrame {
+                                ip: self.ip,
+                                sp: self.sp,
+                                upvalues: self.upvalues.take(),
+                            };
+                            self.upvalues = upvalues.clone();
+                            self.frames.push(frame);
+                            self.sp = call_sp;
+                            self.ip = ip;
+                        }
+                        ScmValue::Builtin(func) => {
+                            let args = self.stack[(call_sp + 1)..].to_vec();
+                            self.stack.truncate(call_sp);
+                            let ret = func(args)?;
+                            self.stack.push(ret);
+                        }
+                        other => {
+                            return Err(EvalError::NotAFunction(other.to_string()));
+                        }
                     }
                 }
                 Return => {
-                    let ret_v = self.stack.pop().expect("Stack Underflow");
-                    let frame = self.frames.pop().expect("Frame ");
+                    let ret_v = self.pop_stack("Return")?;
+                    let frame = self
+                        .frames
+                        .pop()
+                        .ok_or_else(|| EvalError::Reason("return without frame".to_string()))?;
                     self.stack.truncate(self.sp);
                     self.ip = frame.ip;
                     self.sp = frame.sp;
@@ -153,21 +262,38 @@ impl VmCore {
                     self.stack.push(ret_v);
                 }
                 LoadLocal => {
-                    let v = self.stack[self.sp + payload + 1].clone();
+                    let idx = self.sp + payload + 1;
+                    let v = self.stack.get(idx).cloned().ok_or_else(|| {
+                        EvalError::Reason("local index out of bounds".to_string())
+                    })?;
                     self.stack.push(v);
                 }
                 StoreLocal => {
-                    let v = self.stack.pop().expect("Satck Underflow");
-                    self.stack[self.sp + payload + 1] = v;
+                    let v = self.pop_stack("StoreLocal")?;
+                    let idx = self.sp + payload + 1;
+                    let slot = self.stack.get_mut(idx).ok_or_else(|| {
+                        EvalError::Reason("local index out of bounds".to_string())
+                    })?;
+                    *slot = v;
                 }
                 LoadUpValue => {
-                    let upvalues = self.upvalues.as_ref().expect("Load up values in closure");
-                    let v = upvalues[payload].clone();
+                    let upvalues = self.upvalues.as_ref().ok_or_else(|| {
+                        EvalError::Reason("no upvalues in current frame".to_string())
+                    })?;
+                    let v = upvalues.get(payload).cloned().ok_or_else(|| {
+                        EvalError::Reason("upvalue index out of bounds".to_string())
+                    })?;
                     self.stack.push(v);
                 }
 
                 NewClosure => {
-                    let v = &self.constmap[payload];
+                    let v = self
+                        .constmap
+                        .get(payload)
+                        .ok_or_else(|| {
+                            EvalError::Reason(format!("const payload out of bounds: {}", payload))
+                        })?
+                        .clone();
                     if let ScmValue::Closure(Closure {
                         arity,
                         ip,
@@ -177,37 +303,81 @@ impl VmCore {
                     {
                         let mut upvalues = vec![];
 
-                        for _ in 0..*up_counts {
-                            upvalues.push(self.stack.pop().expect("Stack Undeflow"));
+                        for _ in 0..up_counts {
+                            upvalues.push(self.pop_stack("NewClosure")?);
                         }
                         upvalues.reverse();
                         let v = ScmValue::Closure(Closure {
-                            arity: *arity,
-                            ip: *ip,
+                            arity,
+                            ip,
                             upvalues: Some(Rc::new(upvalues)),
-                            up_counts: *up_counts,
+                            up_counts,
                         });
                         self.stack.push(v);
                     } else {
-                        panic!("payload is not Closure")
+                        return Err(EvalError::Reason(
+                            "NewClosure payload is not closure".to_string(),
+                        ));
+                    }
+                }
+                Cons => {
+                    let cdr = self.pop_stack("Cons")?;
+                    let car = self.pop_stack("Cons")?;
+                    self.stack.push(ScmValue::Pair(Rc::new(car), Rc::new(cdr)));
+                }
+                Car => {
+                    let pair = self.pop_stack("Car")?;
+                    match pair {
+                        ScmValue::Pair(car, _) => self.stack.push(car.as_ref().clone()),
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "pair",
+                                got: other.to_string(),
+                            });
+                        }
+                    }
+                }
+                Cdr => {
+                    let pair = self.pop_stack("Cdr")?;
+                    match pair {
+                        ScmValue::Pair(_, cdr) => self.stack.push(cdr.as_ref().clone()),
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "pair",
+                                got: other.to_string(),
+                            });
+                        }
                     }
                 }
 
-                _ => todo!(),
+                PushNil => self.stack.push(ScmValue::Nil),
             }
         }
     }
     pub fn new(insts: Vec<Instruction>, constmap: Vec<ScmValue>) -> Self {
+        Self::with_state(insts, constmap, HashMap::new(), 0)
+    }
+
+    pub fn with_state(
+        insts: Vec<Instruction>,
+        constmap: Vec<ScmValue>,
+        globals: HashMap<String, ScmValue>,
+        ip: usize,
+    ) -> Self {
         Self {
             constmap,
             insts,
-            ip: 0,
+            ip,
             sp: 0,
             stack: vec![],
             frames: vec![],
-            globals: HashMap::new(),
+            globals,
             upvalues: None,
         }
+    }
+
+    pub fn into_globals(self) -> HashMap<String, ScmValue> {
+        self.globals
     }
 }
 

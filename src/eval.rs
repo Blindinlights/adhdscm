@@ -1,119 +1,33 @@
 #![allow(unused)]
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
 use crate::{
-    ast::{ApplyExpr, DefineExpr, Expr, IfExpr, LambdaExpr, parse_ast},
+    ast::{Expr, parse_ast},
     env::Env,
     error::EvalError,
     sexp::{Reader, Sexpr, SexprKind},
     token::lexer,
-    value::{Closure, Value},
+    value::Value,
+    vm::{Instruction, VmCore, compiler::Compiler, opcode::Opcode},
 };
-// fn print_env(env: Rc<RefCell<Env>>) {
-//     for i in &env.as_ref().borrow().vars {
-//         println!("key:{},v:{:?}", i.0, i.1);
-//     }
-// }
-pub fn eval_ast(expr: &Expr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> {
-    todo!()
-    //     match expr {
-    //         Expr::Symbol(s) => env
-    //             .as_ref()
-    //             .borrow()
-    //             .get(s)
-    //             .ok_or_else(|| EvalError::UndefinedSymbol(s.to_string())),
-    //         Expr::Number(i) => Ok(Value::Number(i.clone())),
-    //         Expr::Str(s) => Ok(Value::Str(s.clone())),
-    //         Expr::Char(c) => Ok(Value::Char(*c)),
-    //         Expr::Quote(sexpr) => Ok(quote_to_value(sexpr)?),
-    //         Expr::Quasiquote(sexpr) => eval_quasiquote(sexpr, env, 1),
-    //         Expr::Unquote(_) => Err(EvalError::Reason("unquote outside quasiquote".to_string())),
-    //         Expr::UnquoteSplicing(_) => Err(EvalError::Reason(
-    //             "unquote-splicing outside quasiquote".to_string(),
-    //         )),
-    //         Expr::If(if_expr) => {
-    //             let IfExpr {
-    //                 cond,
-    //                 then_branch,
-    //                 else_branch,
-    //             } = &**if_expr;
-    //             match eval_ast(cond, env.clone())? {
-    //                 Value::Boolean(false) => {
-    //                     if let Some(else_branch) = else_branch {
-    //                         eval_ast(else_branch, env)
-    //                     } else {
-    //                         Ok(Value::Void)
-    //                     }
-    //                 }
-    //                 _ => eval_ast(then_branch, env),
-    //             }
-    //         }
-    //         Expr::Let(let_expr) => {
-    //             let crate::ast::LetExpr { bindings, body } = &**let_expr;
-    //             let mut values = Vec::new();
-    //             for (_, val_expr) in bindings {
-    //                 values.push(eval_ast(val_expr, env.clone())?);
-    //             }
-    //             let new_env = Env::new(Some(env.clone()));
-    //             for ((name, _), val) in bindings.iter().zip(values) {
-    //                 new_env.as_ref().borrow_mut().insert(name.clone(), val);
-    //             }
-    //             eval_ast(body, new_env)
-    //         }
-    //         Expr::Lambda(lambda_expr) => {
-    //             // let LambdaExpr { args, body } = &**lambda_expr;
-    //             // let closure = Closure {
-    //             //     params: args.clone(),
-    //             //     body: Box::new(body.clone()),
-    //             //     byte_code: vec![],
-    //             //     env,
-    //             // };
-    //             // Ok(Value::Closure(closure))
-    //             todo!()
-    //         }
-    //         Expr::Apply(apply_expr) => {
-    //             let ApplyExpr { func, args } = &**apply_expr;
-    //             let func = eval_ast(func, env.clone())?;
-    //             let args_value = args
-    //                 .iter()
-    //                 .map(|e| eval_ast(e, env.clone()))
-    //                 .collect::<Result<Vec<_>, _>>()?;
-    //             match func {
-    //                 Value::Closure(c) => {
-    //                     let Closure {
-    //                         params, body, env, ..
-    //                     } = c;
-    //                     // println!("params:{:?}\n body:{:?}", params, body);
-    //                     let env = Env::new(Some(env.clone()));
-    //                     params.iter().zip(args_value).for_each(|(p, a)| {
-    //                         env.as_ref().borrow_mut().insert(p.to_string(), a);
-    //                     });
-    //                     eval_ast(&body, env)
-    //                 }
-    //                 Value::Builtin(f) => f(args_value),
-    //                 _ => Err(EvalError::NotAFunction(func.to_string())),
-    //             }
-    //         }
-    //         Expr::Define(define_expr) => {
-    //             let DefineExpr { id, value } = &**define_expr;
-    //             let v = eval_ast(value, env.clone())?;
-    //             env.as_ref().borrow_mut().insert(id.clone(), v);
+struct EvalState {
+    compiler: Compiler,
+    globals: HashMap<String, Value>,
+}
 
-    //             Ok(Value::Void)
-    //         }
-    //         Expr::Nil => Ok(Value::Nil),
-    //         Expr::Boolean(b) => Ok(Value::Boolean(*b)),
-    //         Expr::Vector(exprs) => {
-    //             let res: Result<Vec<_>, _> = exprs
-    //                 .iter()
-    //                 .map(|expr| eval_ast(expr, env.clone()))
-    //                 .collect();
-    //             Ok(Value::Vec(res?))
-    //         }
-    //         Expr::ByteVec(items) => Ok(Value::ByteVec(items.clone())),
-    //         #[allow(unreachable_patterns)]
-    //         _ => todo!(),
-    //     }
+impl EvalState {
+    fn new() -> Self {
+        let mut globals = HashMap::new();
+        for (name, func) in builtins::builtins() {
+            globals.insert(name, Value::Builtin(func));
+        }
+        globals.insert("nil".to_string(), Value::Nil);
+
+        Self {
+            compiler: Compiler::new(),
+            globals,
+        }
+    }
 }
 
 fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
@@ -137,10 +51,43 @@ fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
     }
 }
 
-fn eval_quasiquote(sexpr: &Sexpr, env: Rc<RefCell<Env>>, depth: usize) -> Result<Value, EvalError> {
+fn eval_vm_expr(expr: &Expr, state: &mut EvalState) -> Result<Value, EvalError> {
+    let entry_ip = state.compiler.insts.len();
+    state.compiler.compile(expr);
+    state.compiler.insts.push(Instruction::new(Opcode::Halt, 0));
+
+    let mut vm = VmCore::with_state(
+        state.compiler.insts.clone(),
+        state.compiler.consts.clone(),
+        state.globals.clone(),
+        entry_ip,
+    );
+    let value = vm.run()?;
+    state.globals = vm.into_globals();
+    Ok(value)
+}
+
+fn eval_expr(expr: &Expr, state: &mut EvalState) -> Result<Value, EvalError> {
+    match expr {
+        Expr::Quote(sexpr) => quote_to_value(sexpr),
+        Expr::Quasiquote(sexpr) => eval_quasiquote(sexpr, state, 1),
+        Expr::Unquote(_) => Err(EvalError::Reason("unquote outside quasiquote".to_string())),
+        Expr::UnquoteSplicing(_) => Err(EvalError::Reason(
+            "unquote-splicing outside quasiquote".to_string(),
+        )),
+        _ => eval_vm_expr(expr, state),
+    }
+}
+
+pub fn eval_ast(expr: &Expr, _env: Rc<RefCell<Env>>) -> Result<Value, EvalError> {
+    let mut state = EvalState::new();
+    eval_expr(expr, &mut state)
+}
+
+fn eval_quasiquote(sexpr: &Sexpr, state: &mut EvalState, depth: usize) -> Result<Value, EvalError> {
     match &sexpr.kind {
-        SexprKind::Pair(_, _) => eval_quasiquote_pair(sexpr, env, depth),
-        SexprKind::Vector(items) => eval_quasiquote_vector(items, env, depth),
+        SexprKind::Pair(_, _) => eval_quasiquote_pair(sexpr, state, depth),
+        SexprKind::Vector(items) => eval_quasiquote_vector(items, state, depth),
         SexprKind::ByteVector(_) => quote_to_value(sexpr),
         _ => quote_to_value(sexpr),
     }
@@ -148,14 +95,14 @@ fn eval_quasiquote(sexpr: &Sexpr, env: Rc<RefCell<Env>>, depth: usize) -> Result
 
 fn eval_quasiquote_pair(
     sexpr: &Sexpr,
-    env: Rc<RefCell<Env>>,
+    state: &mut EvalState,
     depth: usize,
 ) -> Result<Value, EvalError> {
     if let Some(arg) = match_prefixed_form(sexpr, "unquote") {
         if depth == 1 {
-            return eval_unquote_arg(arg, env);
+            return eval_unquote_arg(arg, state);
         }
-        let inner = eval_quasiquote(arg, env, depth - 1)?;
+        let inner = eval_quasiquote(arg, state, depth - 1)?;
         return Ok(list_from_vec(
             vec![Value::Symbol("unquote".to_string()), inner],
             Value::Nil,
@@ -168,7 +115,7 @@ fn eval_quasiquote_pair(
                 "unquote-splicing only allowed in list or vector".to_string(),
             ));
         }
-        let inner = eval_quasiquote(arg, env, depth - 1)?;
+        let inner = eval_quasiquote(arg, state, depth - 1)?;
         return Ok(list_from_vec(
             vec![Value::Symbol("unquote-splicing".to_string()), inner],
             Value::Nil,
@@ -176,19 +123,19 @@ fn eval_quasiquote_pair(
     }
 
     if let Some(arg) = match_prefixed_form(sexpr, "quasiquote") {
-        let inner = eval_quasiquote(arg, env, depth + 1)?;
+        let inner = eval_quasiquote(arg, state, depth + 1)?;
         return Ok(list_from_vec(
             vec![Value::Symbol("quasiquote".to_string()), inner],
             Value::Nil,
         ));
     }
 
-    eval_quasiquote_list(sexpr, env, depth)
+    eval_quasiquote_list(sexpr, state, depth)
 }
 
 fn eval_quasiquote_list(
     sexpr: &Sexpr,
-    env: Rc<RefCell<Env>>,
+    state: &mut EvalState,
     depth: usize,
 ) -> Result<Value, EvalError> {
     let mut items = Vec::new();
@@ -200,13 +147,13 @@ fn eval_quasiquote_list(
                 if depth == 1
                     && let Some(arg) = match_prefixed_form(car, "unquote-splicing")
                 {
-                    let spliced = eval_unquote_arg(arg, env.clone())?;
+                    let spliced = eval_unquote_arg(arg, state)?;
                     let mut values = list_to_vec(spliced)?;
                     items.append(&mut values);
                     current = cdr;
                     continue;
                 }
-                let item = eval_quasiquote(car, env.clone(), depth)?;
+                let item = eval_quasiquote(car, state, depth)?;
                 items.push(item);
                 current = cdr;
             }
@@ -214,7 +161,7 @@ fn eval_quasiquote_list(
                 return Ok(list_from_vec(items, Value::Nil));
             }
             _ => {
-                let tail = eval_quasiquote(current, env, depth)?;
+                let tail = eval_quasiquote(current, state, depth)?;
                 return Ok(list_from_vec(items, tail));
             }
         }
@@ -223,7 +170,7 @@ fn eval_quasiquote_list(
 
 fn eval_quasiquote_vector(
     items: &[Sexpr],
-    env: Rc<RefCell<Env>>,
+    state: &mut EvalState,
     depth: usize,
 ) -> Result<Value, EvalError> {
     let mut out = Vec::new();
@@ -231,11 +178,11 @@ fn eval_quasiquote_vector(
     for item in items {
         if depth == 1 {
             if let Some(arg) = match_prefixed_form(item, "unquote") {
-                out.push(eval_unquote_arg(arg, env.clone())?);
+                out.push(eval_unquote_arg(arg, state)?);
                 continue;
             }
             if let Some(arg) = match_prefixed_form(item, "unquote-splicing") {
-                let spliced = eval_unquote_arg(arg, env.clone())?;
+                let spliced = eval_unquote_arg(arg, state)?;
                 match spliced {
                     Value::Vec(values) => out.extend(values),
                     other => {
@@ -246,7 +193,7 @@ fn eval_quasiquote_vector(
                 continue;
             }
         }
-        out.push(eval_quasiquote(item, env.clone(), depth)?);
+        out.push(eval_quasiquote(item, state, depth)?);
     }
 
     Ok(Value::Vec(out))
@@ -271,14 +218,14 @@ fn match_prefixed_form<'a>(sexpr: &'a Sexpr, name: &str) -> Option<&'a Sexpr> {
     Some(arg)
 }
 
-fn eval_unquote_arg(sexpr: &Sexpr, env: Rc<RefCell<Env>>) -> Result<Value, EvalError> {
+fn eval_unquote_arg(sexpr: &Sexpr, state: &mut EvalState) -> Result<Value, EvalError> {
     let expr = parse_ast(sexpr).map_err(|e| {
         EvalError::Reason(format!(
             "parse error: {} at {}..{}",
             e.message, e.span.start, e.span.end
         ))
     })?;
-    eval_ast(&expr, env)
+    eval_expr(&expr, state)
 }
 
 fn list_from_vec(items: Vec<Value>, tail: Value) -> Value {
@@ -318,18 +265,7 @@ pub fn eval(input: &str) -> Result<Vec<Value>, EvalError> {
         ))
     })?;
 
-    let default_env = Env::new(None);
-    builtins::builtins().into_iter().for_each(|(k, v)| {
-        default_env
-            .as_ref()
-            .borrow_mut()
-            .insert(k, Value::Builtin(v));
-    });
-    default_env
-        .as_ref()
-        .borrow_mut()
-        .insert("nil".to_string(), Value::Nil);
-
+    let mut state = EvalState::new();
     let mut out = Vec::new();
     for sexpr in sexprs {
         let expr = crate::ast::parse_ast(&sexpr).map_err(|e| {
@@ -338,7 +274,7 @@ pub fn eval(input: &str) -> Result<Vec<Value>, EvalError> {
                 e.message, e.span.start, e.span.end
             ))
         })?;
-        out.push(eval_ast(&expr, default_env.clone())?);
+        out.push(eval_expr(&expr, &mut state)?);
     }
     Ok(out)
 }
