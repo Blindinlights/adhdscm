@@ -425,7 +425,52 @@ impl VmCore {
                 op @ (Lt | Gt | Le | Ge) => {
                     self.emit_order(op)?;
                 }
-                TailCall | CallBuiltin => {
+                TailCall => {
+                    if self.stack.len() < payload + 1 {
+                        return Err(EvalError::Reason(
+                            "stack underflow in TailCall".to_string(),
+                        ));
+                    }
+                    let call_sp = self.stack.len() - 1 - payload;
+                    let callee = self.stack.get(call_sp).cloned().ok_or_else(|| {
+                        EvalError::Reason("stack underflow in TailCall".to_string())
+                    })?;
+                    match callee {
+                        ScmValue::Closure(closure) => {
+                            let value::Closure {
+                                arity,
+                                ip,
+                                upvalues,
+                                ..
+                            } = closure;
+                            if payload != arity {
+                                return Err(EvalError::ArityError {
+                                    expected: "closure arity",
+                                    got: payload,
+                                });
+                            }
+                            self.stack.drain(self.sp..call_sp);
+                            self.ip = ip;
+                            self.upvalues = upvalues.clone();
+                        }
+                        ScmValue::Builtin(func) => {
+                            let args = self.stack[(call_sp + 1)..].to_vec();
+                            self.stack.truncate(self.sp);
+                            let ret = func(args)?;
+                            self.stack.push(ret);
+                            let frame = self.frames.pop().ok_or_else(|| {
+                                EvalError::Reason("stack frame underflow in tailcall builtin".into())
+                            })?;
+                            self.ip = frame.ip;
+                            self.sp = frame.sp;
+                            self.upvalues = frame.upvalues;
+                        }
+                        other => {
+                            return Err(EvalError::NotAFunction(other.to_string()));
+                        }
+                    }
+                }
+                CallBuiltin => {
                     return Err(EvalError::Reason(format!(
                         "opcode not implemented: {}",
                         inst.op
@@ -619,6 +664,14 @@ mod tests {
     fn run_vm(insts: Vec<Instruction>, consts: Vec<ScmValue>) -> ScmValue {
         let mut vm = VmCore::new(insts, consts);
         vm.run().unwrap()
+    }
+
+    fn run_vm_result(
+        insts: Vec<Instruction>,
+        consts: Vec<ScmValue>,
+    ) -> Result<ScmValue, EvalError> {
+        let mut vm = VmCore::new(insts, consts);
+        vm.run()
     }
 
     #[test]
@@ -854,6 +907,134 @@ mod tests {
         ]);
         let result = run_vm(insts, consts);
         assert_eq!(result, ScmValue::Number(Number::from_int(99)));
+    }
+
+    #[test]
+    fn test_vm_tailcall_closure_reuses_current_frame_layout() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Const, 1),
+            (Call, 1),
+            (Halt, 0),
+            (Const, 2),
+            (LoadLocal, 0),
+            (TailCall, 1),
+            (LoadLocal, 0),
+            (Const, 3),
+            (Add, 2),
+            (Return, 0),
+        ]);
+        let f = Closure {
+            arity: 1,
+            ip: 4,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let g = Closure {
+            arity: 1,
+            ip: 7,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let consts = build_consts(vec![
+            ScmValue::Closure(f),
+            ScmValue::Number(Number::from_int(7)),
+            ScmValue::Closure(g),
+            ScmValue::Number(Number::from_int(5)),
+        ]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(12)));
+    }
+
+    #[test]
+    fn test_vm_tailcall_builtin_returns_to_caller() {
+        fn sum_builtin(args: Vec<ScmValue>) -> Result<ScmValue, EvalError> {
+            let mut total = Number::zero();
+            for arg in args {
+                let ScmValue::Number(number) = arg else {
+                    return Err(EvalError::TypeError {
+                        expected: "number",
+                        got: arg.to_string(),
+                    });
+                };
+                total = total + number;
+            }
+
+            Ok(ScmValue::Number(total))
+        }
+
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Call, 0),
+            (Halt, 0),
+            (Const, 1),
+            (Const, 3),
+            (Const, 4),
+            (Call, 2),
+            (Return, 0),
+            (Const, 2),
+            (LoadLocal, 0),
+            (LoadLocal, 1),
+            (TailCall, 2),
+        ]);
+        let wrapper = Closure {
+            arity: 0,
+            ip: 3,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let f = Closure {
+            arity: 2,
+            ip: 8,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let consts = build_consts(vec![
+            ScmValue::Closure(wrapper),
+            ScmValue::Closure(f),
+            ScmValue::Builtin(sum_builtin),
+            ScmValue::Number(Number::from_int(20)),
+            ScmValue::Number(Number::from_int(22)),
+        ]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(42)));
+    }
+
+    #[test]
+    fn test_vm_tailcall_closure_checks_arity() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Call, 0),
+            (Halt, 0),
+            (Const, 1),
+            (TailCall, 0),
+            (Void, 0),
+            (Return, 0),
+        ]);
+        let f = Closure {
+            arity: 0,
+            ip: 3,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let g = Closure {
+            arity: 1,
+            ip: 5,
+            upvalues: None,
+            up_counts: 0,
+        };
+        let consts = build_consts(vec![ScmValue::Closure(f), ScmValue::Closure(g)]);
+
+        let err = run_vm_result(insts, consts).unwrap_err();
+        assert!(matches!(
+            err,
+            EvalError::ArityError {
+                expected: "closure arity",
+                got: 0,
+            }
+        ));
     }
 
     #[test]

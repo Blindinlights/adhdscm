@@ -115,7 +115,8 @@ pub enum Opcode {
     ///
     /// Stack: `.. arg1 .. argN -> .. result`
     /// Payload: builtin identifier or builtin table index.
-    CallBuiltin,
+    // CallBuiltin,
+
     /// Return from the current call frame.
     ///
     /// Stack: `.. return_value -> caller_stack .. return_value`
