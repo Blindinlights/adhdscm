@@ -2,8 +2,11 @@ pub mod compiler;
 pub mod opcode;
 use std::{collections::HashMap, fmt::Display, rc::Rc};
 
+use num_traits::ToPrimitive;
+
 use crate::{
     error::EvalError,
+    num::{ExactReal, Number, Real},
     value::{self, Closure, ScmValue},
     vm::opcode::Opcode,
 };
@@ -48,7 +51,7 @@ pub struct StackFrame {
     upvalues: Option<Rc<Vec<ScmValue>>>,
 }
 impl VmCore {
-    fn pop_stack(&mut self, context: &'static str) -> Res<ScmValue> {
+    fn pop_stack(&mut self, context: &str) -> Res<ScmValue> {
         self.stack
             .pop()
             .ok_or_else(|| EvalError::Reason(format!("stack underflow in {}", context)))
@@ -68,6 +71,28 @@ impl VmCore {
         }
         values.reverse();
         Ok(values)
+    }
+
+    fn number_to_usize(number: &Number) -> Option<usize> {
+        match number {
+            Number::Real(Real::Exact(ExactReal::Int(value))) => value.to_usize(),
+            _ => None,
+        }
+    }
+
+    fn pop_index(&mut self, op_name: &'static str) -> Res<usize> {
+        let value = self.pop_stack(op_name)?;
+        let ScmValue::Number(number) = value else {
+            return Err(EvalError::TypeError {
+                expected: "exact non-negative integer",
+                got: value.to_string(),
+            });
+        };
+
+        Self::number_to_usize(&number).ok_or_else(|| EvalError::TypeError {
+            expected: "exact non-negative integer",
+            got: number.to_string(),
+        })
     }
 
     pub fn run(&mut self) -> Res<ScmValue> {
@@ -285,7 +310,6 @@ impl VmCore {
                     })?;
                     self.stack.push(v);
                 }
-
                 NewClosure => {
                     let v = self
                         .constmap
@@ -349,8 +373,142 @@ impl VmCore {
                         }
                     }
                 }
+                PopN => {
+                    for _ in 0..payload {
+                        self.pop_stack("PopN")?;
+                    }
+                }
+                Dup => {
+                    let top = self.pop_stack("Dup")?;
+                    self.stack.push(top.clone());
+                    self.stack.push(top);
+                }
+                Swap => {
+                    let first = self.pop_stack("Swap first")?;
+                    let second = self.pop_stack("Swap second")?;
+                    self.stack.push(first);
+                    self.stack.push(second);
+                }
+                Nop => {}
+                JmpIfTrue => {
+                    let cond = self.pop_stack("JmpIfTure")?;
+                    if let ScmValue::Boolean(false) = cond {
+                        //do nothing
+                    } else {
+                        self.ip = payload;
+                    }
+                }
+                JmpIfNil => {
+                    let cond = self.pop_stack("JmpIfNil")?;
+                    if let ScmValue::Nil = cond {
+                        self.ip = payload;
+                    }
+                }
+                VectorLen => {
+                    let vec = self.pop_stack("VectorLen")?;
+                    match vec {
+                        ScmValue::Vec(vec) => {
+                            let res = ScmValue::Number(Number::from_int(vec.len() as i64));
+                            self.stack.push(res);
+                        }
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "vec",
+                                got: other.to_string(),
+                            });
+                        }
+                    }
+                }
+                Eq => {
+                    self.emit_eq()?;
+                }
+                op @ (Lt | Gt | Le | Ge) => {
+                    self.emit_order(op)?;
+                }
+                TailCall | CallBuiltin => {
+                    return Err(EvalError::Reason(format!(
+                        "opcode not implemented: {}",
+                        inst.op
+                    )));
+                }
+                List => {
+                    let mut list = ScmValue::Nil;
+                    for _ in 0..payload {
+                        let value = self.pop_stack("List")?;
+                        list = ScmValue::Pair(Rc::new(value), Rc::new(list));
+                    }
+                    self.stack.push(list);
+                }
+                MakeVector => {
+                    let mut values = Vec::with_capacity(payload);
+                    for _ in 0..payload {
+                        values.push(self.pop_stack("MakeVector")?);
+                    }
+                    values.reverse();
+                    self.stack.push(ScmValue::Vec(values));
+                }
+                VectorRef => {
+                    let index = self.pop_index("VectorRef")?;
+                    let vec = self.pop_stack("VectorRef")?;
+                    match vec {
+                        ScmValue::Vec(values) => {
+                            let value = values.get(index).cloned().ok_or_else(|| {
+                                EvalError::Reason("vector index out of bounds".to_string())
+                            })?;
+                            self.stack.push(value);
+                        }
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "vector",
+                                got: other.to_string(),
+                            });
+                        }
+                    }
+                }
+                ByteVecRef => {
+                    let index = self.pop_index("ByteVecRef")?;
+                    let bytevec = self.pop_stack("ByteVecRef")?;
+                    match bytevec {
+                        ScmValue::ByteVec(values) => {
+                            let value = values.get(index).copied().ok_or_else(|| {
+                                EvalError::Reason("bytevector index out of bounds".to_string())
+                            })?;
+                            self.stack
+                                .push(ScmValue::Number(Number::from_int(i64::from(value))));
+                        }
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "bytevector",
+                                got: other.to_string(),
+                            });
+                        }
+                    }
+                }
+                ByteVecLen => {
+                    let bytevec = self.pop_stack("ByteVecLen")?;
+                    match bytevec {
+                        ScmValue::ByteVec(values) => {
+                            let len = ScmValue::Number(Number::from_int(values.len() as i64));
+                            self.stack.push(len);
+                        }
+                        other => {
+                            return Err(EvalError::TypeError {
+                                expected: "bytevector",
+                                got: other.to_string(),
+                            });
+                        }
+                    }
+                }
+                Not => {
+                    let value = self.pop_stack("Not")?;
+                    let result = matches!(value, ScmValue::Boolean(false));
+                    self.stack.push(ScmValue::Boolean(result));
+                }
 
-                PushNil => self.stack.push(ScmValue::Nil),
+                op @ (IsNil | IsNull | IsPair | IsNumber | IsBoolean | IsSymbol | IsString
+                | IsVector | IsByteVec | IsClosure) => {
+                    self.emit_is_type(op)?;
+                }
             }
         }
     }
@@ -378,6 +536,65 @@ impl VmCore {
 
     pub fn into_globals(self) -> HashMap<String, ScmValue> {
         self.globals
+    }
+
+    fn emit_eq(&mut self) -> Res<()> {
+        let rhs = self.pop_stack("Cmp rhs")?;
+        let lhs = self.pop_stack("Cmp lhs")?;
+        if std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs) {
+            Err(EvalError::new_type_error(&lhs, &lhs))
+        } else {
+            let val = ScmValue::Boolean(lhs == rhs);
+            self.stack.push(val);
+            Ok(())
+        }
+    }
+    fn emit_order(&mut self, op: Opcode) -> Res<()> {
+        let rhs = self.pop_stack("Cmp rhs")?;
+        let lhs = self.pop_stack("Cmp lhs")?;
+        let ScmValue::Number(lhs) = lhs else {
+            return Err(EvalError::TypeError {
+                expected: "number",
+                got: lhs.to_string(),
+            });
+        };
+        let ScmValue::Number(rhs) = rhs else {
+            return Err(EvalError::TypeError {
+                expected: "number",
+                got: rhs.to_string(),
+            });
+        };
+        use Opcode::*;
+        let res = match op {
+            Gt => lhs > rhs,
+            Lt => lhs < rhs,
+            Ge => lhs >= rhs,
+            Le => lhs <= rhs,
+            _ => unreachable!(),
+        };
+
+        self.stack.push(ScmValue::Boolean(res));
+        Ok(())
+    }
+    fn emit_is_type(&mut self, op: Opcode) -> Res<()> {
+        use Opcode::*;
+
+        let value = self.pop_stack("IsType")?;
+        let is_match = match op {
+            IsNil | IsNull => matches!(value, ScmValue::Nil),
+            IsPair => matches!(value, ScmValue::Pair(_, _)),
+            IsNumber => matches!(value, ScmValue::Number(_)),
+            IsBoolean => matches!(value, ScmValue::Boolean(_)),
+            IsSymbol => matches!(value, ScmValue::Symbol(_)),
+            IsString => matches!(value, ScmValue::Str(_)),
+            IsVector => matches!(value, ScmValue::Vec(_)),
+            IsByteVec => matches!(value, ScmValue::ByteVec(_)),
+            IsClosure => matches!(value, ScmValue::Closure(_) | ScmValue::Builtin(_)),
+            _ => unreachable!(),
+        };
+
+        self.stack.push(ScmValue::Boolean(is_match));
+        Ok(())
     }
 }
 
@@ -637,5 +854,144 @@ mod tests {
         ]);
         let result = run_vm(insts, consts);
         assert_eq!(result, ScmValue::Number(Number::from_int(99)));
+    }
+
+    #[test]
+    fn test_vm_exec_is_number_opcode() {
+        let insts = build_insts(vec![(Const, 0), (IsNumber, 0), (Halt, 0)]);
+        let consts = build_consts(vec![ScmValue::Number(Number::from_int(42))]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_vm_exec_is_null_opcode() {
+        let insts = build_insts(vec![(Nil, 0), (IsNull, 0), (Halt, 0)]);
+        let consts = build_consts(vec![]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_vm_exec_is_pair_opcode() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Const, 1),
+            (Cons, 0),
+            (IsPair, 0),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![ScmValue::Number(Number::from_int(1)), ScmValue::Nil]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_vm_exec_is_closure_opcode_for_builtin() {
+        fn dummy(_: Vec<ScmValue>) -> Result<ScmValue, EvalError> {
+            Ok(ScmValue::Void)
+        }
+
+        let insts = build_insts(vec![(Const, 0), (IsClosure, 0), (Halt, 0)]);
+        let consts = build_consts(vec![ScmValue::Builtin(dummy)]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Boolean(true));
+    }
+
+    #[test]
+    fn test_vm_exec_list_opcode() {
+        let insts = build_insts(vec![
+            (Const, 0),
+            (Const, 1),
+            (Const, 2),
+            (List, 3),
+            (Halt, 0),
+        ]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(1)),
+            ScmValue::Number(Number::from_int(2)),
+            ScmValue::Number(Number::from_int(3)),
+        ]);
+
+        let result = run_vm(insts, consts);
+        let expected = ScmValue::Pair(
+            Rc::new(ScmValue::Number(Number::from_int(1))),
+            Rc::new(ScmValue::Pair(
+                Rc::new(ScmValue::Number(Number::from_int(2))),
+                Rc::new(ScmValue::Pair(
+                    Rc::new(ScmValue::Number(Number::from_int(3))),
+                    Rc::new(ScmValue::Nil),
+                )),
+            )),
+        );
+
+        assert_eq!(result, expected);
+    }
+
+    #[test]
+    fn test_vm_exec_make_vector_opcode() {
+        let insts = build_insts(vec![(Const, 0), (Const, 1), (MakeVector, 2), (Halt, 0)]);
+        let consts = build_consts(vec![
+            ScmValue::Number(Number::from_int(4)),
+            ScmValue::Boolean(true),
+        ]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(
+            result,
+            ScmValue::Vec(vec![
+                ScmValue::Number(Number::from_int(4)),
+                ScmValue::Boolean(true),
+            ])
+        );
+    }
+
+    #[test]
+    fn test_vm_exec_vector_ref_opcode() {
+        let insts = build_insts(vec![(Const, 0), (Const, 1), (VectorRef, 0), (Halt, 0)]);
+        let consts = build_consts(vec![
+            ScmValue::Vec(vec![
+                ScmValue::Number(Number::from_int(8)),
+                ScmValue::Number(Number::from_int(13)),
+            ]),
+            ScmValue::Number(Number::from_int(1)),
+        ]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(13)));
+    }
+
+    #[test]
+    fn test_vm_exec_bytevec_ref_opcode() {
+        let insts = build_insts(vec![(Const, 0), (Const, 1), (ByteVecRef, 0), (Halt, 0)]);
+        let consts = build_consts(vec![
+            ScmValue::ByteVec(vec![7, 9, 11]),
+            ScmValue::Number(Number::from_int(2)),
+        ]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(11)));
+    }
+
+    #[test]
+    fn test_vm_exec_bytevec_len_opcode() {
+        let insts = build_insts(vec![(Const, 0), (ByteVecLen, 0), (Halt, 0)]);
+        let consts = build_consts(vec![ScmValue::ByteVec(vec![1, 2, 3, 4])]);
+
+        let result = run_vm(insts, consts);
+        assert_eq!(result, ScmValue::Number(Number::from_int(4)));
+    }
+
+    #[test]
+    fn test_vm_exec_not_opcode() {
+        let false_case = run_vm(build_insts(vec![(False, 0), (Not, 0), (Halt, 0)]), vec![]);
+        assert_eq!(false_case, ScmValue::Boolean(true));
+
+        let truthy_case = run_vm(build_insts(vec![(Nil, 0), (Not, 0), (Halt, 0)]), vec![]);
+        assert_eq!(truthy_case, ScmValue::Boolean(false));
     }
 }

@@ -17,6 +17,24 @@ pub enum Value {
     ByteVec(Vec<u8>),
     Nil,
 }
+impl Value {
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Value::Number(_) => "number",
+            Value::Void => "Void",
+            Value::Boolean(_) => "boolean",
+            Value::Symbol(_) => "symbol",
+            Value::Str(_) => "string",
+            Value::Char(_) => "char",
+            Value::Closure(_) => "closure",
+            Value::Builtin(_) => "closure",
+            Value::Pair(_, _) => "pair",
+            Value::Vec(_) => "vector",
+            Value::ByteVec(_) => "bytevector",
+            Value::Nil => "nil",
+        }
+    }
+}
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub arity: usize,
