@@ -1,5 +1,7 @@
 use std::fmt;
 
+use crate::value::Value;
+
 #[derive(Debug, Clone)]
 pub enum EvalError {
     UndefinedSymbol(String),
@@ -9,6 +11,13 @@ pub enum EvalError {
     Reason(String),
 }
 
+impl EvalError {
+    pub fn new_type_error(expected: &Value, got: &Value) -> Self {
+        let expected = expected.type_name().into();
+        let got = got.to_string();
+        Self::TypeError { expected, got }
+    }
+}
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
