@@ -92,7 +92,7 @@ impl Compiler {
         self.consts.iter().position(|v| v == val)
     }
 
-    pub fn compile(&mut self, expr: &Expr) -> Res<()> {
+    pub fn compile(&mut self, expr: &Expr, tail: bool) -> Res<()> {
         if let Some(v) = expr_to_const(expr) {
             let idx = self.add_const(v);
             self.insts.push(Instruction::new(Const, idx));
@@ -100,12 +100,12 @@ impl Compiler {
         } else {
             #[allow(unused_variables)]
             match expr {
-                Expr::If(if_expr) => self.compile_if(if_expr),
+                Expr::If(if_expr) => self.compile_if(if_expr, tail),
                 Expr::Symbol(s) => {
                     self.compile_symbol(s);
                     Ok(())
                 }
-                Expr::Apply(apply_expr) => self.compile_apply(apply_expr),
+                Expr::Apply(apply_expr) => self.compile_apply(apply_expr, tail),
                 Expr::Define(define_expr) => self.compile_define(define_expr),
                 Expr::Nil => {
                     self.insts.push(Instruction::new(Nil, 0));
@@ -133,23 +133,24 @@ impl Compiler {
             then_branch,
             else_branch,
         }: &IfExpr,
+        tail: bool,
     ) -> Res<()> {
-        self.compile(cond)?;
+        self.compile(cond, false)?;
         let jmp_false_idx = self.insts.len();
         self.insts.push(Instruction::new(JmpIfFalse, 0));
-        self.compile(then_branch)?;
+        self.compile(then_branch, tail)?;
         let jmp_end_idx = self.insts.len();
         self.insts.push(Instruction::new(Jmp, 0));
         self.insts[jmp_false_idx].payload = self.insts.len();
         if let Some(b) = else_branch {
-            self.compile(b)?;
+            self.compile(b, tail)?;
         } else {
             self.insts.push(Instruction::new(Void, 0));
         }
         self.insts[jmp_end_idx].payload = self.insts.len();
         Ok(())
     }
-    fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) -> Res<()> {
+    fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr, tail: bool) -> Res<()> {
         if let Expr::Symbol(s) = func
             && let Some(op) = self.intrinsic.get(s.as_str()).copied()
         {
@@ -168,17 +169,18 @@ impl Compiler {
             };
 
             for e in args {
-                self.compile(e)?;
+                self.compile(e, false)?;
             }
             self.insts.push(Instruction::new(op, payload));
             return Ok(());
         }
 
-        self.compile(func)?;
+        self.compile(func, false)?;
         for e in args {
-            self.compile(e)?;
+            self.compile(e, false)?;
         }
-        self.insts.push(Instruction::new(Call, args.len()));
+        let op = if tail { TailCall } else { Call };
+        self.insts.push(Instruction::new(op, args.len()));
         Ok(())
     }
     fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) -> Res<()> {
@@ -187,7 +189,7 @@ impl Compiler {
                 "define in lambda/let is not allowed".to_string(),
             ));
         }
-        self.compile(value)?;
+        self.compile(value, false)?;
         let idx = self.add_const(ScmValue::Symbol(id.clone()));
         self.insts.push(Instruction::new(StoreGlobal, idx));
         Ok(())
@@ -200,7 +202,7 @@ impl Compiler {
         self.frees.push(vec![]);
         let ip = self.insts.len();
         let arity = args.len();
-        self.compile(body)?;
+        self.compile(body, true)?;
         self.insts.push(Instruction::new(Return, 0));
 
         let over_body_ip = self.insts.len();
@@ -337,7 +339,7 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr)).unwrap();
+        compiler.compile(&Expr::If(if_expr), false).unwrap();
 
         let expected_instst = expect![
             "[(False 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 9),(Const 2),(Const 3),(Add 2),]"
@@ -374,7 +376,7 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr)).unwrap();
+        compiler.compile(&Expr::If(if_expr), false).unwrap();
 
         let expected_insts = expect![
             "[(True 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 9),(Const 2),(Const 3),(Add 2),]"
@@ -404,7 +406,7 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr)).unwrap();
+        compiler.compile(&Expr::If(if_expr), false).unwrap();
 
         let expected_insts =
             expect!["[(False 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 7),(Void 0),]"];
@@ -424,7 +426,7 @@ mod tests {
         }));
 
         let mut compiler = Compiler::new();
-        compiler.compile(&expr).unwrap();
+        compiler.compile(&expr, false).unwrap();
 
         let expected_insts = expect!["[(Const 0),(Const 1),(Cons 0),]"];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
@@ -440,11 +442,92 @@ mod tests {
         }));
 
         let mut compiler = Compiler::new();
-        compiler.compile(&expr).unwrap();
+        compiler.compile(&expr, false).unwrap();
 
         let expected_insts = expect!["[(LoadGlobal 0),(Const 1),(Call 1),]"];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect!["[Symbol(\"foo\"), Number(Real(Exact(Int(1))))]"];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_lambda_body_call_uses_tailcall() {
+        let expr = Expr::Lambda(Box::new(LambdaExpr {
+            param: vec!["x".to_string()],
+            body: Expr::Apply(Box::new(ApplyExpr {
+                func: Expr::Symbol("foo".to_string()),
+                args: vec![Expr::Symbol("x".to_string())],
+            })),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts =
+            expect!["[(Jmp 5),(LoadGlobal 0),(LoadLocal 0),(TailCall 1),(Return 0),(NewClosure 1),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Symbol(\"foo\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+        ];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_if_tail_branches_use_tailcall() {
+        let expr = Expr::Lambda(Box::new(LambdaExpr {
+            param: vec!["x".to_string()],
+            body: Expr::If(Box::new(IfExpr {
+                cond: Expr::Symbol("x".to_string()),
+                then_branch: Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("foo".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                })),
+                else_branch: Some(Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("bar".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                }))),
+            })),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect![
+            "[(Jmp 11),(LoadLocal 0),(JmpIfFalse 7),(LoadGlobal 0),(LoadLocal 0),(TailCall 1),(Jmp 10),(LoadGlobal 1),(LoadLocal 0),(TailCall 1),(Return 0),(NewClosure 2),]"
+        ];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+        ];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_only_outer_tail_position_uses_tailcall() {
+        let expr = Expr::Lambda(Box::new(LambdaExpr {
+            param: vec!["x".to_string()],
+            body: Expr::Apply(Box::new(ApplyExpr {
+                func: Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("foo".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                })),
+                args: vec![Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("bar".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                }))],
+            })),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect![
+            "[(Jmp 9),(LoadGlobal 0),(LoadLocal 0),(Call 1),(LoadGlobal 1),(LoadLocal 0),(Call 1),(TailCall 1),(Return 0),(NewClosure 2),]"
+        ];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+        ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }
 
@@ -459,7 +542,7 @@ mod tests {
         }));
 
         let mut compiler = Compiler::new();
-        let err = compiler.compile(&expr).unwrap_err();
+        let err = compiler.compile(&expr, false).unwrap_err();
 
         assert_eq!(err.to_string(), "intrinsic `car` expects 1 args, got 2");
         assert!(compiler.insts.is_empty());

@@ -53,7 +53,7 @@ fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
 
 fn eval_vm_expr(expr: &Expr, state: &mut EvalState) -> Result<Value, EvalError> {
     let entry_ip = state.compiler.insts.len();
-    state.compiler.compile(expr)?;
+    state.compiler.compile(expr, false)?;
     state.compiler.insts.push(Instruction::new(Opcode::Halt, 0));
 
     let mut vm = VmCore::with_state(

@@ -470,12 +470,6 @@ impl VmCore {
                         }
                     }
                 }
-                CallBuiltin => {
-                    return Err(EvalError::Reason(format!(
-                        "opcode not implemented: {}",
-                        inst.op
-                    )));
-                }
                 List => {
                     let mut list = ScmValue::Nil;
                     for _ in 0..payload {
