@@ -100,6 +100,7 @@ impl Compiler {
         } else {
             #[allow(unused_variables)]
             match expr {
+                Expr::Begin(exprs) => self.compile_begin(exprs, tail),
                 Expr::If(if_expr) => self.compile_if(if_expr, tail),
                 Expr::Symbol(s) => {
                     self.compile_symbol(s);
@@ -149,6 +150,19 @@ impl Compiler {
         }
         self.insts[jmp_end_idx].payload = self.insts.len();
         Ok(())
+    }
+    fn compile_begin(&mut self, exprs: &[Expr], tail: bool) -> Res<()> {
+        if exprs.is_empty() {
+            self.insts.push(Instruction::new(Void, 0));
+            return Ok(());
+        }
+
+        for expr in &exprs[..exprs.len() - 1] {
+            self.compile(expr, false)?;
+            self.insts.push(Instruction::new(Pop, 0));
+        }
+
+        self.compile(&exprs[exprs.len() - 1], tail)
     }
     fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr, tail: bool) -> Res<()> {
         if let Expr::Symbol(s) = func
@@ -416,6 +430,38 @@ mod tests {
     }
 
     #[test]
+    fn test_compile_begin_discards_intermediate_values() {
+        let expr = Expr::Begin(vec![
+            Expr::Number(Number::from_int(1)),
+            Expr::Number(Number::from_int(2)),
+            Expr::Number(Number::from_int(3)),
+        ]);
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect!["[(Const 0),(Pop 0),(Const 1),(Pop 0),(Const 2),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Number(Real(Exact(Int(1)))), Number(Real(Exact(Int(2)))), Number(Real(Exact(Int(3))))]"
+        ];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_empty_begin_produces_void() {
+        let expr = Expr::Begin(vec![]);
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect!["[(Void 0),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect!["[]"];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
     fn test_compile_fixed_arity_intrinsic() {
         let expr = Expr::Apply(Box::new(ApplyExpr {
             func: Expr::Symbol("cons".to_string()),
@@ -463,11 +509,41 @@ mod tests {
         let mut compiler = Compiler::new();
         compiler.compile(&expr, false).unwrap();
 
-        let expected_insts =
-            expect!["[(Jmp 5),(LoadGlobal 0),(LoadLocal 0),(TailCall 1),(Return 0),(NewClosure 1),]"];
+        let expected_insts = expect![
+            "[(Jmp 5),(LoadGlobal 0),(LoadLocal 0),(TailCall 1),(Return 0),(NewClosure 1),]"
+        ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
             "[Symbol(\"foo\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+        ];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_lambda_begin_body_only_tails_last_expr() {
+        let expr = Expr::Lambda(Box::new(LambdaExpr {
+            param: vec!["x".to_string()],
+            body: Expr::Begin(vec![
+                Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("foo".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                })),
+                Expr::Apply(Box::new(ApplyExpr {
+                    func: Expr::Symbol("bar".to_string()),
+                    args: vec![Expr::Symbol("x".to_string())],
+                })),
+            ]),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect![
+            "[(Jmp 9),(LoadGlobal 0),(LoadLocal 0),(Call 1),(Pop 0),(LoadGlobal 1),(LoadLocal 0),(TailCall 1),(Return 0),(NewClosure 2),]"
+        ];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }

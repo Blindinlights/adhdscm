@@ -482,6 +482,24 @@ mod tests {
     }
 
     #[test]
+    fn eval_begin() {
+        let values = eval("(begin 1 2 3)").unwrap();
+        assert_eq!(values, vec![int_value(3)]);
+
+        let values = eval("(begin)").unwrap();
+        assert_eq!(values, vec![Value::Void]);
+
+        let values = eval("((lambda (x) (begin (+ x 1) (+ x 2))) 5)").unwrap();
+        assert_eq!(values, vec![int_value(7)]);
+
+        let values = eval("((lambda (x) (+ x 1) (+ x 2)) 5)").unwrap();
+        assert_eq!(values, vec![int_value(7)]);
+
+        let values = eval("(let ((x 1)) (+ x 1) (+ x 2))").unwrap();
+        assert_eq!(values, vec![int_value(3)]);
+    }
+
+    #[test]
     fn eval_if() {
         let values = eval("(if #t 1 2)").unwrap();
         assert_eq!(values, vec![int_value(1)]);
