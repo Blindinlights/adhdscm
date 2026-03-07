@@ -1,4 +1,4 @@
-use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr};
+use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr, SetExpr};
 use crate::error::EvalError;
 use crate::sexp::{Sexpr, SexprKind};
 use crate::value::Closure;
@@ -8,6 +8,12 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 type Res<T> = Result<T, EvalError>;
+
+enum SymbolAccess {
+    Local(usize),
+    UpValue(usize),
+    Global(usize),
+}
 
 fn build_intrisic_map() -> HashMap<&'static str, Opcode> {
     use Opcode::*;
@@ -108,6 +114,7 @@ impl Compiler {
                 }
                 Expr::Apply(apply_expr) => self.compile_apply(apply_expr, tail),
                 Expr::Define(define_expr) => self.compile_define(define_expr),
+                Expr::Set(set_expr) => self.compile_set(set_expr),
                 Expr::Nil => {
                     self.insts.push(Instruction::new(Nil, 0));
                     Ok(())
@@ -208,6 +215,16 @@ impl Compiler {
         self.insts.push(Instruction::new(StoreGlobal, idx));
         Ok(())
     }
+    fn compile_set(&mut self, SetExpr { id, value }: &SetExpr) -> Res<()> {
+        self.compile(value, false)?;
+        match self.resolve_symbol(id) {
+            SymbolAccess::Local(idx) => self.insts.push(Instruction::new(StoreLocal, idx)),
+            SymbolAccess::UpValue(idx) => self.insts.push(Instruction::new(StoreUpValue, idx)),
+            SymbolAccess::Global(idx) => self.insts.push(Instruction::new(SetGlobal, idx)),
+        }
+        self.insts.push(Instruction::new(Void, 0));
+        Ok(())
+    }
     fn compile_lambda(&mut self, LambdaExpr { param: args, body }: &LambdaExpr) -> Res<()> {
         let jump_idx = self.insts.len();
         self.insts.push(Instruction::new(Jmp, 0));
@@ -224,7 +241,7 @@ impl Compiler {
         self.locals.pop();
         let current_free = self.frees.pop().expect("free underflow");
         for sym in &current_free {
-            self.compile_symbol(sym);
+            self.compile_capture_symbol(sym);
         }
         let closure = Closure {
             arity,
@@ -236,23 +253,34 @@ impl Compiler {
         self.insts.push(Instruction::new(NewClosure, payload));
         Ok(())
     }
+    fn compile_capture_symbol(&mut self, sym: &String) {
+        match self.resolve_symbol(sym) {
+            SymbolAccess::Local(idx) => self.insts.push(Instruction::new(CaptureLocal, idx)),
+            SymbolAccess::UpValue(idx) => self.insts.push(Instruction::new(CaptureUpValue, idx)),
+            SymbolAccess::Global(_) => {
+                panic!("attempted to capture global symbol `{}` as an upvalue", sym)
+            }
+        }
+    }
     fn compile_symbol(&mut self, sym: &String) {
+        match self.resolve_symbol(sym) {
+            SymbolAccess::Local(idx) => self.insts.push(Instruction::new(LoadLocal, idx)),
+            SymbolAccess::UpValue(idx) => self.insts.push(Instruction::new(LoadUpValue, idx)),
+            SymbolAccess::Global(idx) => self.insts.push(Instruction::new(LoadGlobal, idx)),
+        }
+    }
+
+    fn resolve_symbol(&mut self, sym: &String) -> SymbolAccess {
         if let Some(current_local) = self.locals.last() {
-            //  在当前局部作用域查找
             if let Some(idx) = current_local.iter().position(|s| s == sym) {
-                self.insts.push(Instruction::new(LoadLocal, idx));
-                return;
+                return SymbolAccess::Local(idx);
             }
 
             let current_frees = self.frees.last_mut().unwrap();
-
-            //  在已捕获的自由变量(UpValue)中查找
             if let Some(idx) = current_frees.iter().position(|s| s == sym) {
-                self.insts.push(Instruction::new(LoadUpValue, idx));
-                return;
+                return SymbolAccess::UpValue(idx);
             }
 
-            //  在外层局部作用域中查找
             let is_in_outer_scope = self
                 .locals
                 .iter()
@@ -263,14 +291,12 @@ impl Compiler {
             if is_in_outer_scope {
                 let idx = current_frees.len();
                 current_frees.push(sym.clone());
-                self.insts.push(Instruction::new(LoadUpValue, idx));
-                return;
+                return SymbolAccess::UpValue(idx);
             }
         }
 
-        //  若无局部作用域, 或在所有局部/外层作用域都未找到, 则作为全局变量处理
         let idx = self.add_const(ScmValue::Symbol(sym.clone()));
-        self.insts.push(Instruction::new(LoadGlobal, idx));
+        SymbolAccess::Global(idx)
     }
 }
 fn expr_to_const(expr: &Expr) -> Option<ScmValue> {
@@ -462,6 +488,22 @@ mod tests {
     }
 
     #[test]
+    fn test_compile_global_set() {
+        let expr = Expr::Set(Box::new(SetExpr {
+            id: "x".to_string(),
+            value: Expr::Number(Number::from_int(1)),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect!["[(Const 0),(SetGlobal 1),(Void 0),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect!["[Number(Real(Exact(Int(1)))), Symbol(\"x\")]"];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
     fn test_compile_fixed_arity_intrinsic() {
         let expr = Expr::Apply(Box::new(ApplyExpr {
             func: Expr::Symbol("cons".to_string()),
@@ -544,6 +586,29 @@ mod tests {
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
             "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+        ];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_nested_lambda_captures_outer_local_cell() {
+        let expr = Expr::Lambda(Box::new(LambdaExpr {
+            param: vec!["x".to_string()],
+            body: Expr::Lambda(Box::new(LambdaExpr {
+                param: vec![],
+                body: Expr::Symbol("x".to_string()),
+            })),
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr, false).unwrap();
+
+        let expected_insts = expect![
+            "[(Jmp 7),(Jmp 4),(LoadUpValue 0),(Return 0),(CaptureLocal 0),(NewClosure 0),(Return 0),(NewClosure 1),]"
+        ];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect![
+            "[Closure(Closure { arity: 0, ip: 2, upvalues: None, up_counts: 1 }), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }

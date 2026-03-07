@@ -60,6 +60,11 @@ pub enum Opcode {
     /// Stack: `.. value -> ..`
     /// Payload: constant pool index of a symbol.
     StoreGlobal,
+    /// Pop a value and update an existing global binding.
+    ///
+    /// Stack: `.. value -> ..`
+    /// Payload: constant pool index of a symbol.
+    SetGlobal,
     /// Load a local variable from the current frame.
     ///
     /// Stack: `.. -> .. value`
@@ -70,11 +75,26 @@ pub enum Opcode {
     /// Stack: `.. value -> ..`
     /// Payload: local slot index relative to the current frame.
     StoreLocal,
+    /// Capture a local binding cell for closure creation.
+    ///
+    /// Stack: unchanged.
+    /// Payload: local slot index relative to the current frame.
+    CaptureLocal,
     /// Load a captured upvalue from the current closure.
     ///
     /// Stack: `.. -> .. value`
     /// Payload: upvalue index in the closure environment.
     LoadUpValue,
+    /// Pop a value and store it into a captured upvalue cell.
+    ///
+    /// Stack: `.. value -> ..`
+    /// Payload: upvalue index in the closure environment.
+    StoreUpValue,
+    /// Capture an upvalue binding cell for closure creation.
+    ///
+    /// Stack: unchanged.
+    /// Payload: upvalue index in the closure environment.
+    CaptureUpValue,
 
     /// Jump unconditionally to an instruction index.
     ///

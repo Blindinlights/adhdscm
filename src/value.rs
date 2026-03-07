@@ -1,7 +1,8 @@
-use std::{fmt::Display, rc::Rc};
+use std::{cell::RefCell, fmt::Display, rc::Rc};
 
 use crate::{error::EvalError, num::Number};
 pub type ScmValue = Value;
+pub type BindingCell = Rc<RefCell<ScmValue>>;
 #[derive(Debug, Clone)]
 pub enum Value {
     Number(Number),
@@ -39,7 +40,7 @@ impl Value {
 pub struct Closure {
     pub arity: usize,
     pub ip: usize,
-    pub upvalues: Option<Rc<Vec<ScmValue>>>,
+    pub upvalues: Option<Rc<Vec<BindingCell>>>,
     pub up_counts: usize,
 }
 

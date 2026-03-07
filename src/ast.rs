@@ -19,6 +19,7 @@ pub enum Expr {
     Lambda(Box<LambdaExpr>),
     Apply(Box<ApplyExpr>),
     Define(Box<DefineExpr>),
+    Set(Box<SetExpr>),
     Vector(Vec<Expr>),
     ByteVec(Vec<u8>),
 }
@@ -30,6 +31,11 @@ pub struct IfExpr {
 }
 #[derive(Debug, Clone)]
 pub struct DefineExpr {
+    pub id: String,
+    pub value: Expr,
+}
+#[derive(Debug, Clone)]
+pub struct SetExpr {
     pub id: String,
     pub value: Expr,
 }
@@ -61,6 +67,8 @@ pub fn parse_ast(sexpr: &Sexpr) -> Result<Expr, ParseError> {
                     "let" => parse_let(car, cdr),
 
                     "define" => parse_define(car, cdr),
+
+                    "set!" => parse_set(car, cdr),
 
                     "lambda" => parse_lambda(car, cdr),
 
@@ -177,6 +185,23 @@ fn parse_lambda(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
         .collect::<Result<Vec<String>, ParseError>>()?;
     let body = parse_body(body, "lambda expects body")?;
     Ok(Expr::Lambda(Box::new(LambdaExpr { param: args, body })))
+}
+
+fn parse_set(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let SexprKind::Pair(id, rest) = &cdr.kind else {
+        return Err(ParseError::new(
+            "set! expects identifier and value",
+            car.span,
+        ));
+    };
+    let SexprKind::Symbol(id) = &id.kind else {
+        return Err(ParseError::new("set! expects identifier", id.span));
+    };
+    let value = parse_single_expr(rest, "set! expects value")?;
+    Ok(Expr::Set(Box::new(SetExpr {
+        id: id.clone(),
+        value,
+    })))
 }
 
 fn parse_let(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
@@ -416,6 +441,16 @@ mod tests {
         let sexpr = parse_one("(lambda (x) (+ x x))").unwrap();
         let ast = super::parse_ast(&sexpr).unwrap();
         assert!(matches!(ast, super::Expr::Lambda(_)));
+    }
+
+    #[test]
+    fn test_set() {
+        let sexpr = parse_one("(set! x 10)").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Set(set) = ast else {
+            panic!("expected set expr");
+        };
+        assert_eq!(set.id, "x");
     }
 
     #[test]

@@ -1,13 +1,13 @@
 pub mod compiler;
 pub mod opcode;
-use std::{collections::HashMap, fmt::Display, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, fmt::Display, rc::Rc};
 
 use num_traits::ToPrimitive;
 
 use crate::{
     error::EvalError,
     num::{ExactReal, Number, Real},
-    value::{self, Closure, ScmValue},
+    value::{self, BindingCell, Closure, ScmValue},
     vm::opcode::Opcode,
 };
 
@@ -25,8 +25,10 @@ pub struct VmCore {
     ip: usize,
     sp: usize,
     stack: Vec<ScmValue>,
+    locals: Vec<BindingCell>,
     frames: Vec<StackFrame>,
-    upvalues: Option<Rc<Vec<ScmValue>>>,
+    captures: Vec<BindingCell>,
+    upvalues: Option<Rc<Vec<BindingCell>>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
@@ -48,9 +50,14 @@ impl Display for Instruction {
 pub struct StackFrame {
     ip: usize,
     sp: usize,
-    upvalues: Option<Rc<Vec<ScmValue>>>,
+    locals: Vec<BindingCell>,
+    upvalues: Option<Rc<Vec<BindingCell>>>,
 }
 impl VmCore {
+    fn new_binding(value: ScmValue) -> BindingCell {
+        Rc::new(RefCell::new(value))
+    }
+
     fn pop_stack(&mut self, context: &str) -> Res<ScmValue> {
         self.stack
             .pop()
@@ -93,6 +100,20 @@ impl VmCore {
             expected: "exact non-negative integer",
             got: number.to_string(),
         })
+    }
+
+    fn symbol_name(&self, payload: usize, context: &'static str) -> Res<String> {
+        let sym = self.constmap.get(payload).ok_or_else(|| {
+            EvalError::Reason(format!("const payload out of bounds: {}", payload))
+        })?;
+        if let ScmValue::Symbol(s) = sym {
+            Ok(s.clone())
+        } else {
+            Err(EvalError::Reason(format!(
+                "{} payload is not a symbol",
+                context
+            )))
+        }
     }
 
     pub fn run(&mut self) -> Res<ScmValue> {
@@ -199,35 +220,27 @@ impl VmCore {
                     }
                 }
                 StoreGlobal => {
-                    let sym = self.constmap.get(payload).ok_or_else(|| {
-                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
-                    })?;
-                    let symbol = if let ScmValue::Symbol(s) = sym {
-                        s.clone()
-                    } else {
-                        return Err(EvalError::Reason(
-                            "StoreGlobal payload is not a symbol".to_string(),
-                        ));
-                    };
+                    let symbol = self.symbol_name(payload, "StoreGlobal")?;
                     let v = self.pop_stack("StoreGlobal")?;
                     self.globals.insert(symbol, v);
                 }
+                SetGlobal => {
+                    let symbol = self.symbol_name(payload, "SetGlobal")?;
+                    let v = self.pop_stack("SetGlobal")?;
+                    let slot = self
+                        .globals
+                        .get_mut(&symbol)
+                        .ok_or_else(|| EvalError::UndefinedSymbol(symbol.clone()))?;
+                    *slot = v;
+                }
                 LoadGlobal => {
-                    let sym = self.constmap.get(payload).ok_or_else(|| {
-                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
-                    })?;
-                    if let ScmValue::Symbol(s) = sym {
-                        let v = self
-                            .globals
-                            .get(s)
-                            .cloned()
-                            .ok_or_else(|| EvalError::UndefinedSymbol(s.clone()))?;
-                        self.stack.push(v);
-                    } else {
-                        return Err(EvalError::Reason(
-                            "LoadGlobal payload is not a symbol".to_string(),
-                        ));
-                    }
+                    let symbol = self.symbol_name(payload, "LoadGlobal")?;
+                    let v = self
+                        .globals
+                        .get(&symbol)
+                        .cloned()
+                        .ok_or_else(|| EvalError::UndefinedSymbol(symbol.clone()))?;
+                    self.stack.push(v);
                 }
                 Call => {
                     if self.stack.len() < payload + 1 {
@@ -256,10 +269,13 @@ impl VmCore {
                             let frame = StackFrame {
                                 ip: self.ip,
                                 sp: self.sp,
+                                locals: std::mem::take(&mut self.locals),
                                 upvalues: self.upvalues.take(),
                             };
+                            let args = self.stack[(call_sp + 1)..].to_vec();
                             self.upvalues = upvalues.clone();
                             self.frames.push(frame);
+                            self.locals = args.into_iter().map(Self::new_binding).collect();
                             self.sp = call_sp;
                             self.ip = ip;
                         }
@@ -283,32 +299,56 @@ impl VmCore {
                     self.stack.truncate(self.sp);
                     self.ip = frame.ip;
                     self.sp = frame.sp;
+                    self.locals = frame.locals;
                     self.upvalues = frame.upvalues;
                     self.stack.push(ret_v);
                 }
                 LoadLocal => {
-                    let idx = self.sp + payload + 1;
-                    let v = self.stack.get(idx).cloned().ok_or_else(|| {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
                         EvalError::Reason("local index out of bounds".to_string())
                     })?;
-                    self.stack.push(v);
+                    self.stack.push(slot.borrow().clone());
                 }
                 StoreLocal => {
                     let v = self.pop_stack("StoreLocal")?;
-                    let idx = self.sp + payload + 1;
-                    let slot = self.stack.get_mut(idx).ok_or_else(|| {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
                         EvalError::Reason("local index out of bounds".to_string())
                     })?;
-                    *slot = v;
+                    *slot.borrow_mut() = v;
+                }
+                CaptureLocal => {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
+                        EvalError::Reason("local index out of bounds".to_string())
+                    })?;
+                    self.captures.push(slot.clone());
                 }
                 LoadUpValue => {
                     let upvalues = self.upvalues.as_ref().ok_or_else(|| {
                         EvalError::Reason("no upvalues in current frame".to_string())
                     })?;
-                    let v = upvalues.get(payload).cloned().ok_or_else(|| {
+                    let v = upvalues.get(payload).ok_or_else(|| {
                         EvalError::Reason("upvalue index out of bounds".to_string())
                     })?;
-                    self.stack.push(v);
+                    self.stack.push(v.borrow().clone());
+                }
+                StoreUpValue => {
+                    let v = self.pop_stack("StoreUpValue")?;
+                    let upvalues = self.upvalues.as_ref().ok_or_else(|| {
+                        EvalError::Reason("no upvalues in current frame".to_string())
+                    })?;
+                    let slot = upvalues.get(payload).ok_or_else(|| {
+                        EvalError::Reason("upvalue index out of bounds".to_string())
+                    })?;
+                    *slot.borrow_mut() = v;
+                }
+                CaptureUpValue => {
+                    let upvalues = self.upvalues.as_ref().ok_or_else(|| {
+                        EvalError::Reason("no upvalues in current frame".to_string())
+                    })?;
+                    let slot = upvalues.get(payload).ok_or_else(|| {
+                        EvalError::Reason("upvalue index out of bounds".to_string())
+                    })?;
+                    self.captures.push(slot.clone());
                 }
                 NewClosure => {
                     let v = self
@@ -328,7 +368,12 @@ impl VmCore {
                         let mut upvalues = vec![];
 
                         for _ in 0..up_counts {
-                            upvalues.push(self.pop_stack("NewClosure")?);
+                            let slot = if let Some(slot) = self.captures.pop() {
+                                slot
+                            } else {
+                                Self::new_binding(self.pop_stack("NewClosure")?)
+                            };
+                            upvalues.push(slot);
                         }
                         upvalues.reverse();
                         let v = ScmValue::Closure(Closure {
@@ -447,7 +492,9 @@ impl VmCore {
                                     got: payload,
                                 });
                             }
+                            let args = self.stack[(call_sp + 1)..].to_vec();
                             self.stack.drain(self.sp..call_sp);
+                            self.locals = args.into_iter().map(Self::new_binding).collect();
                             self.ip = ip;
                             self.upvalues = upvalues.clone();
                         }
@@ -463,6 +510,7 @@ impl VmCore {
                             })?;
                             self.ip = frame.ip;
                             self.sp = frame.sp;
+                            self.locals = frame.locals;
                             self.upvalues = frame.upvalues;
                         }
                         other => {
@@ -567,7 +615,9 @@ impl VmCore {
             ip,
             sp: 0,
             stack: vec![],
+            locals: vec![],
             frames: vec![],
+            captures: vec![],
             globals,
             upvalues: None,
         }

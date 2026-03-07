@@ -500,6 +500,18 @@ mod tests {
     }
 
     #[test]
+    fn eval_set() {
+        let values = eval("(define x 1) (set! x 2) x").unwrap();
+        assert_eq!(values, vec![Value::Void, Value::Void, int_value(2)]);
+
+        let values = eval("((lambda (x) (set! x (+ x 1)) x) 5)").unwrap();
+        assert_eq!(values, vec![int_value(6)]);
+
+        let values = eval("(((lambda (x) (lambda () (set! x (+ x 1)) x)) 5))").unwrap();
+        assert_eq!(values, vec![int_value(6)]);
+    }
+
+    #[test]
     fn eval_if() {
         let values = eval("(if #t 1 2)").unwrap();
         assert_eq!(values, vec![int_value(1)]);
@@ -565,5 +577,8 @@ mod tests {
 
         let err = eval("(car)").unwrap_err();
         assert_eq!(err.to_string(), "intrinsic `car` expects 1 args, got 0");
+
+        let err = eval("(set! missing 1)").unwrap_err();
+        assert!(err.to_string().contains("undefined symbol"));
     }
 }
