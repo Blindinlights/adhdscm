@@ -3,7 +3,7 @@ use std::{cell::RefCell, fmt::Display, rc::Rc};
 use crate::{error::EvalError, num::Number};
 pub type ScmValue = Value;
 pub type BindingCell = Rc<RefCell<ScmValue>>;
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub enum Value {
     Number(Number),
     Void,
@@ -17,6 +17,8 @@ pub enum Value {
     Vec(Vec<Value>),
     ByteVec(Vec<u8>),
     Nil,
+    #[default]
+    Unit,
 }
 impl Value {
     pub fn type_name(&self) -> &'static str {
@@ -33,6 +35,7 @@ impl Value {
             Value::Vec(_) => "vector",
             Value::ByteVec(_) => "bytevector",
             Value::Nil => "nil",
+            Value::Unit => "unit",
         }
     }
 }
@@ -42,6 +45,7 @@ pub struct Closure {
     pub ip: usize,
     pub upvalues: Option<Rc<Vec<BindingCell>>>,
     pub up_counts: usize,
+    pub slot: usize,
 }
 
 impl PartialEq for Value {
@@ -79,6 +83,7 @@ impl Display for Value {
             Value::Vec(v) => write!(f, "{:?}", v),
             Value::ByteVec(v) => write!(f, "{:?}", v),
             Value::Nil => write!(f, "nil"),
+            Value::Unit => write!(f, "unit"),
         }
     }
 }

@@ -55,12 +55,12 @@ fn eval_vm_expr(expr: &Expr, state: &mut EvalState) -> Result<Value, EvalError> 
     let entry_ip = state.compiler.insts.len();
     state.compiler.compile(expr, false)?;
     state.compiler.insts.push(Instruction::new(Opcode::Halt, 0));
-
     let mut vm = VmCore::with_state(
         state.compiler.insts.clone(),
         state.compiler.consts.clone(),
         state.globals.clone(),
         entry_ip,
+        state.compiler.slots[0],
     );
     let value = vm.run()?;
     state.globals = vm.into_globals();
@@ -479,6 +479,53 @@ mod tests {
 
         let values = eval("(define x 5) (let ((x 10) (y x)) (+ x y))").unwrap();
         assert_eq!(values, vec![Value::Void, int_value(15)]);
+
+        let values = eval("(let () 42)").unwrap();
+        assert_eq!(values, vec![int_value(42)]);
+
+        let err = eval("(let ((x 1) (y x)) y)").unwrap_err();
+        assert!(err.to_string().contains("undefined symbol"));
+
+        let values = eval("((lambda (x) (let ((y x)) y)) 5)").unwrap();
+        assert_eq!(values, vec![int_value(5)]);
+
+        let values = eval("(let ((x 1)) (let ((y x)) y))").unwrap();
+        assert_eq!(values, vec![int_value(1)]);
+
+        let values = eval("(let ((x 1)) (let ((x 2)) x))").unwrap();
+        assert_eq!(values, vec![int_value(2)]);
+
+        let values = eval("((let ((x 41)) (lambda () (+ x 1))))").unwrap();
+        assert_eq!(values, vec![int_value(42)]);
+
+        let values = eval("((let ((x 1)) (lambda () (set! x (+ x 1)) x)))").unwrap();
+        assert_eq!(values, vec![int_value(2)]);
+    }
+
+    #[test]
+    fn eval_letrec() {
+        let values = eval(
+            "(letrec ((sum (lambda (n acc) (if (= n 0) acc (sum (- n 1) (+ acc n)))))) (sum 5 0))",
+        )
+        .unwrap();
+        assert_eq!(values, vec![int_value(15)]);
+
+        let values = eval(
+            "(letrec ((even? (lambda (n) (if (= n 0) #t (odd? (- n 1)))))
+                      (odd? (lambda (n) (if (= n 0) #f (even? (- n 1))))))
+               (even? 10))",
+        )
+        .unwrap();
+        assert_eq!(values, vec![Value::Boolean(true)]);
+    }
+
+    #[test]
+    fn eval_letstar() {
+        let values = eval("(let* ((x 1) (y (+ x 2))) (+ x y))").unwrap();
+        assert_eq!(values, vec![int_value(4)]);
+
+        let values = eval("(let ((x 1)) (let* ((x 2) (y x)) y))").unwrap();
+        assert_eq!(values, vec![int_value(2)]);
     }
 
     #[test]
@@ -579,6 +626,9 @@ mod tests {
         assert_eq!(err.to_string(), "intrinsic `car` expects 1 args, got 0");
 
         let err = eval("(set! missing 1)").unwrap_err();
+        assert!(err.to_string().contains("undefined symbol"));
+
+        let err = eval("(let* ((x 1) (y z)) y)").unwrap_err();
         assert!(err.to_string().contains("undefined symbol"));
     }
 }

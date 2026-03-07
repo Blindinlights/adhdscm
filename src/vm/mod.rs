@@ -15,20 +15,20 @@ type Res<T> = Result<T, EvalError>;
 #[allow(dead_code)]
 pub struct VmCore {
     /// constant map
-    constmap: Vec<ScmValue>,
+    pub constmap: Vec<ScmValue>,
 
     /// instructions
-    insts: Vec<Instruction>,
+    pub insts: Vec<Instruction>,
 
     /// 全局变量
-    globals: HashMap<String, ScmValue>,
-    ip: usize,
-    sp: usize,
-    stack: Vec<ScmValue>,
-    locals: Vec<BindingCell>,
-    frames: Vec<StackFrame>,
-    captures: Vec<BindingCell>,
-    upvalues: Option<Rc<Vec<BindingCell>>>,
+    pub globals: HashMap<String, ScmValue>,
+    pub ip: usize,
+    pub sp: usize,
+    pub stack: Vec<ScmValue>,
+    pub locals: Vec<BindingCell>,
+    pub frames: Vec<StackFrame>,
+    pub captures: Vec<BindingCell>,
+    pub upvalues: Option<Rc<Vec<BindingCell>>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
@@ -258,6 +258,7 @@ impl VmCore {
                                 arity,
                                 ip,
                                 upvalues,
+                                slot,
                                 ..
                             } = closure;
                             if payload != arity {
@@ -276,6 +277,8 @@ impl VmCore {
                             self.upvalues = upvalues.clone();
                             self.frames.push(frame);
                             self.locals = args.into_iter().map(Self::new_binding).collect();
+                            self.locals
+                                .resize_with(slot, || Self::new_binding(ScmValue::default()));
                             self.sp = call_sp;
                             self.ip = ip;
                         }
@@ -362,6 +365,7 @@ impl VmCore {
                         arity,
                         ip,
                         up_counts,
+                        slot,
                         ..
                     }) = v
                     {
@@ -381,6 +385,7 @@ impl VmCore {
                             ip,
                             upvalues: Some(Rc::new(upvalues)),
                             up_counts,
+                            slot,
                         });
                         self.stack.push(v);
                     } else {
@@ -484,6 +489,7 @@ impl VmCore {
                                 arity,
                                 ip,
                                 upvalues,
+                                slot,
                                 ..
                             } = closure;
                             if payload != arity {
@@ -495,6 +501,8 @@ impl VmCore {
                             let args = self.stack[(call_sp + 1)..].to_vec();
                             self.stack.drain(self.sp..call_sp);
                             self.locals = args.into_iter().map(Self::new_binding).collect();
+                            self.locals
+                                .resize_with(slot, || Self::new_binding(ScmValue::default()));
                             self.ip = ip;
                             self.upvalues = upvalues.clone();
                         }
@@ -600,7 +608,7 @@ impl VmCore {
         }
     }
     pub fn new(insts: Vec<Instruction>, constmap: Vec<ScmValue>) -> Self {
-        Self::with_state(insts, constmap, HashMap::new(), 0)
+        Self::with_state(insts, constmap, HashMap::new(), 0, 0)
     }
 
     pub fn with_state(
@@ -608,6 +616,7 @@ impl VmCore {
         constmap: Vec<ScmValue>,
         globals: HashMap<String, ScmValue>,
         ip: usize,
+        slots: usize,
     ) -> Self {
         Self {
             constmap,
@@ -615,7 +624,9 @@ impl VmCore {
             ip,
             sp: 0,
             stack: vec![],
-            locals: vec![],
+            locals: (0..slots)
+                .map(|_| Self::new_binding(Default::default()))
+                .collect(),
             frames: vec![],
             captures: vec![],
             globals,
@@ -630,13 +641,9 @@ impl VmCore {
     fn eq_impl(&mut self) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
         let lhs = self.pop_stack("Cmp lhs")?;
-        if std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs) {
-            Err(EvalError::new_type_error(&lhs, &lhs))
-        } else {
-            let val = ScmValue::Boolean(lhs == rhs);
-            self.stack.push(val);
-            Ok(())
-        }
+        let val = ScmValue::Boolean(lhs == rhs);
+        self.stack.push(val);
+        Ok(())
     }
     fn order_impl(&mut self, op: Opcode) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
@@ -778,6 +785,7 @@ mod tests {
             ip: 7,
             upvalues: None,
             up_counts: 0,
+            slot: 2,
         };
         let consts = vec![
             ScmValue::Symbol("f".into()),
@@ -916,6 +924,7 @@ mod tests {
             ip: 5,
             upvalues: None,
             up_counts: 2,
+            slot: 0,
         };
         let consts = build_consts(vec![
             ScmValue::Number(Number::from_int(3)),
@@ -943,6 +952,7 @@ mod tests {
             ip: 4,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(closure),
@@ -973,12 +983,14 @@ mod tests {
             ip: 4,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let g = Closure {
             arity: 1,
             ip: 7,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(f),
@@ -1027,12 +1039,14 @@ mod tests {
             ip: 3,
             upvalues: None,
             up_counts: 0,
+            slot: 0,
         };
         let f = Closure {
             arity: 2,
             ip: 8,
             upvalues: None,
             up_counts: 0,
+            slot: 2,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(wrapper),
@@ -1062,12 +1076,14 @@ mod tests {
             ip: 3,
             upvalues: None,
             up_counts: 0,
+            slot: 0,
         };
         let g = Closure {
             arity: 1,
             ip: 5,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![ScmValue::Closure(f), ScmValue::Closure(g)]);
 

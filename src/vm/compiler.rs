@@ -1,4 +1,7 @@
-use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr, SetExpr};
+use crate::ast::{
+    ApplyExpr, Binding, DefineExpr, IfExpr, LambdaExpr, LetBase, LetExpr, LetRecExpr, LetStarExpr,
+    SetExpr,
+};
 use crate::error::EvalError;
 use crate::sexp::{Sexpr, SexprKind};
 use crate::value::Closure;
@@ -65,6 +68,7 @@ pub struct Compiler {
     pub insts: Vec<Instruction>,
     pub consts: Vec<ScmValue>,
     pub locals: Vec<Vec<String>>,
+    pub slots: Vec<usize>,
     pub frees: Vec<Vec<String>>,
     pub intrinsic: HashMap<&'static str, Opcode>,
 }
@@ -80,9 +84,10 @@ impl Compiler {
         Self {
             insts: vec![],
             consts: vec![],
-            locals: vec![],
-            frees: vec![],
+            locals: vec![vec![]],
+            frees: vec![vec![]],
             intrinsic: build_intrisic_map(),
+            slots: vec![0],
         }
     }
 
@@ -125,6 +130,9 @@ impl Compiler {
                     Ok(())
                 }
                 Expr::Lambda(lambda_expr) => self.compile_lambda(lambda_expr),
+                Expr::Let(let_expr) => self.compile_let(let_expr, tail),
+                Expr::LetRec(letrec_expr) => self.compile_letrec(letrec_expr, tail),
+                Expr::LetStar(letstar_expr) => self.compile_letstar(letstar_expr, tail),
                 Expr::Vector(_) | Expr::ByteVec(_) | Expr::Quote(_) => {
                     unreachable!("const-capable expressions should be handled by expr_to_const")
                 }
@@ -204,8 +212,71 @@ impl Compiler {
         self.insts.push(Instruction::new(op, args.len()));
         Ok(())
     }
+    fn compile_let(&mut self, LetExpr { base, .. }: &LetExpr, tail: bool) -> Res<()> {
+        let LetBase { bindings, body } = base;
+        let current_locals = self.locals.last().cloned().expect("local stack underflow");
+        let idx = current_locals.len();
+        self.ensure_local_slots(idx + bindings.len());
+
+        for (offset, Binding { init, .. }) in bindings.iter().enumerate() {
+            self.compile(init, false)?;
+            self.insts.push(Instruction::new(StoreLocal, idx + offset));
+        }
+
+        let mut let_locals = current_locals;
+        let_locals.extend(bindings.iter().map(|binding| binding.symbol.clone()));
+        self.locals.push(let_locals);
+        self.compile(body, tail)?;
+        self.locals.pop().expect("local stack underflow");
+        Ok(())
+    }
+    fn compile_letrec(&mut self, LetRecExpr(base): &LetRecExpr, tail: bool) -> Res<()> {
+        let LetBase { bindings, body } = base;
+        let current_locals = self.locals.last().cloned().expect("local stack underflow");
+        let idx = current_locals.len();
+        self.ensure_local_slots(idx + bindings.len());
+
+        let mut let_locals = current_locals;
+        let_locals.extend(bindings.iter().map(|binding| binding.symbol.clone()));
+        self.locals.push(let_locals);
+
+        for (offset, Binding { init, .. }) in bindings.iter().enumerate() {
+            self.compile(init, false)?;
+            self.insts.push(Instruction::new(StoreLocal, idx + offset));
+        }
+
+        self.compile(body, tail)?;
+        self.locals.pop().expect("local stack underflow");
+        Ok(())
+    }
+    fn compile_letstar(&mut self, LetStarExpr(base): &LetStarExpr, tail: bool) -> Res<()> {
+        let LetBase { bindings, body } = base;
+        let current_locals = self.locals.last().cloned().expect("local stack underflow");
+        let idx = current_locals.len();
+        self.ensure_local_slots(idx + bindings.len());
+
+        let mut visible_locals = current_locals;
+        for (offset, Binding { symbol, init }) in bindings.iter().enumerate() {
+            self.locals.push(visible_locals.clone());
+            self.compile(init, false)?;
+            self.locals.pop().expect("local stack underflow");
+            self.insts.push(Instruction::new(StoreLocal, idx + offset));
+            visible_locals.push(symbol.clone());
+        }
+
+        self.locals.push(visible_locals);
+        self.compile(body, tail)?;
+        self.locals.pop().expect("local stack underflow");
+        Ok(())
+    }
+    fn ensure_local_slots(&mut self, required_slots: usize) {
+        let current_slot = self.slots.last_mut().expect("slot stack underflow");
+        if required_slots > *current_slot {
+            *current_slot = required_slots;
+        }
+    }
     fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) -> Res<()> {
-        if !self.locals.is_empty() {
+        if self.locals.len() != 1 {
             return Err(EvalError::Reason(
                 "define in lambda/let is not allowed".to_string(),
             ));
@@ -230,6 +301,7 @@ impl Compiler {
         self.insts.push(Instruction::new(Jmp, 0));
 
         self.locals.push(args.clone());
+        self.slots.push(args.len());
         self.frees.push(vec![]);
         let ip = self.insts.len();
         let arity = args.len();
@@ -238,7 +310,8 @@ impl Compiler {
 
         let over_body_ip = self.insts.len();
         self.insts[jump_idx].payload = over_body_ip;
-        self.locals.pop();
+        self.locals.pop().unwrap();
+        let slot = self.slots.pop().unwrap();
         let current_free = self.frees.pop().expect("free underflow");
         for sym in &current_free {
             self.compile_capture_symbol(sym);
@@ -248,6 +321,7 @@ impl Compiler {
             ip,
             upvalues: None,
             up_counts: current_free.len(),
+            slot,
         };
         let payload = self.add_const(ScmValue::Closure(closure));
         self.insts.push(Instruction::new(NewClosure, payload));
@@ -272,7 +346,7 @@ impl Compiler {
 
     fn resolve_symbol(&mut self, sym: &String) -> SymbolAccess {
         if let Some(current_local) = self.locals.last() {
-            if let Some(idx) = current_local.iter().position(|s| s == sym) {
+            if let Some(idx) = current_local.iter().rposition(|s| s == sym) {
                 return SymbolAccess::Local(idx);
             }
 
@@ -556,7 +630,7 @@ mod tests {
         ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
-            "[Symbol(\"foo\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+            "[Symbol(\"foo\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0, slot: 1 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }
@@ -585,7 +659,7 @@ mod tests {
         ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
-            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0, slot: 1 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }
@@ -608,7 +682,7 @@ mod tests {
         ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
-            "[Closure(Closure { arity: 0, ip: 2, upvalues: None, up_counts: 1 }), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+            "[Closure(Closure { arity: 0, ip: 2, upvalues: None, up_counts: 1, slot: 0 }), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0, slot: 1 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }
@@ -638,7 +712,7 @@ mod tests {
         ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
-            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0, slot: 1 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }
@@ -667,7 +741,7 @@ mod tests {
         ];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect![
-            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0 })]"
+            "[Symbol(\"foo\"), Symbol(\"bar\"), Closure(Closure { arity: 1, ip: 1, upvalues: None, up_counts: 0, slot: 1 })]"
         ];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
     }

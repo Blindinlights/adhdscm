@@ -22,6 +22,9 @@ pub enum Expr {
     Set(Box<SetExpr>),
     Vector(Vec<Expr>),
     ByteVec(Vec<u8>),
+    Let(Box<LetExpr>),
+    LetRec(Box<LetRecExpr>),
+    LetStar(Box<LetStarExpr>),
 }
 #[derive(Debug, Clone)]
 pub struct IfExpr {
@@ -41,8 +44,22 @@ pub struct SetExpr {
 }
 #[derive(Debug, Clone)]
 pub struct LetExpr {
-    pub bindings: Vec<(String, Expr)>,
+    pub base: LetBase,
+    pub name: Option<String>,
+}
+#[derive(Debug, Clone)]
+pub struct LetRecExpr(pub LetBase);
+#[derive(Debug, Clone)]
+pub struct LetStarExpr(pub LetBase);
+#[derive(Debug, Clone)]
+pub struct LetBase {
+    pub bindings: Vec<Binding>,
     pub body: Expr,
+}
+#[derive(Debug, Clone)]
+pub struct Binding {
+    pub symbol: String,
+    pub init: Expr,
 }
 #[derive(Debug, Clone)]
 pub struct ApplyExpr {
@@ -65,6 +82,10 @@ pub fn parse_ast(sexpr: &Sexpr) -> Result<Expr, ParseError> {
                     "if" => parse_if(cdr),
 
                     "let" => parse_let(car, cdr),
+
+                    "letrec" => parse_letrec(car, cdr),
+
+                    "let*" => parse_letstar(car, cdr),
 
                     "define" => parse_define(car, cdr),
 
@@ -205,12 +226,23 @@ fn parse_set(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
 }
 
 fn parse_let(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let base = parse_let_base(car, cdr)?;
+    Ok(Expr::Let(Box::new(LetExpr { base, name: None })))
+}
+fn parse_letrec(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let base = parse_let_base(car, cdr)?;
+    Ok(Expr::LetRec(Box::new(LetRecExpr(base))))
+}
+fn parse_letstar(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
+    let base = parse_let_base(car, cdr)?;
+    Ok(Expr::LetStar(Box::new(LetStarExpr(base))))
+}
+fn parse_let_base(car: &Sexpr, cdr: &Sexpr) -> Result<LetBase, ParseError> {
     let SexprKind::Pair(bindings_sexp, body_sexp) = &cdr.kind else {
         return Err(ParseError::new("let expects bindings and body", car.span));
     };
 
-    let mut param = Vec::new();
-    let mut args = Vec::new();
+    let mut bindings = Vec::new();
     let mut current_binding = bindings_sexp.clone();
     while let SexprKind::Pair(binding, rest) = current_binding.kind {
         let SexprKind::Pair(var_sexp, val_sexp) = &binding.kind else {
@@ -235,18 +267,23 @@ fn parse_let(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
             return Err(ParseError::new("binding expects single value", tail.span));
         }
 
-        param.push(var_name.clone());
-        args.push(parse_ast(val_expr_sexp)?);
+        let binding = Binding {
+            symbol: var_name.clone(),
+            init: parse_ast(val_expr_sexp)?,
+        };
+        bindings.push(binding);
         current_binding = rest;
+    }
+    if !matches!(current_binding.kind, SexprKind::Nil) {
+        return Err(ParseError::new(
+            "let expects a proper bindings list",
+            current_binding.span,
+        ));
     }
 
     let body = parse_body(body_sexp, "let expects body")?;
-    let lambda = LambdaExpr { param, body };
-    let apply = ApplyExpr {
-        func: Expr::Lambda(Box::new(lambda)),
-        args,
-    };
-    Ok(Expr::Apply(Box::new(apply)))
+    let base = LetBase { bindings, body };
+    Ok(base)
 }
 
 fn parse_apply(car: &Sexpr, cdr: &Sexpr) -> Result<Expr, ParseError> {
@@ -502,13 +539,20 @@ mod tests {
 
     #[test]
     fn test_let() {
-        // let sexpr = parse_one("(let ((x 1) (y 2)) (+ x y))").unwrap();
-        // let ast = super::parse_ast(&sexpr).unwrap();
-        // let super::Expr::Let(let_expr) = ast else {
-        //     panic!("expected let expr");
-        // };
-        // assert_eq!(let_expr.bindings.len(), 2);
-        // assert_eq!(let_expr.bindings[0].0, "x");
-        // assert_eq!(let_expr.bindings[1].0, "y");
+        let sexpr = parse_one("(let ((x 1) (y 2)) (+ x y))").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        let super::Expr::Let(let_expr) = ast else {
+            panic!("expected let expr");
+        };
+        assert_eq!(let_expr.base.bindings.len(), 2);
+        assert_eq!(let_expr.base.bindings[0].symbol, "x");
+        assert_eq!(let_expr.base.bindings[1].symbol, "y");
+    }
+
+    #[test]
+    fn test_let_requires_proper_binding_list() {
+        let sexpr = parse_one("(let ((x 1) . y) x)").unwrap();
+        let err = super::parse_ast(&sexpr).unwrap_err();
+        assert!(err.message.contains("proper bindings list"));
     }
 }
