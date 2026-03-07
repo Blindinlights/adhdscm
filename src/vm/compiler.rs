@@ -1,14 +1,66 @@
 use crate::ast::{ApplyExpr, DefineExpr, IfExpr, LambdaExpr};
+use crate::error::EvalError;
 use crate::sexp::{Sexpr, SexprKind};
 use crate::value::Closure;
+use crate::vm::opcode::Opcode;
 use crate::{ast::Expr, value::ScmValue, vm::Instruction};
+use std::collections::HashMap;
 use std::rc::Rc;
 
+type Res<T> = Result<T, EvalError>;
+
+fn build_intrisic_map() -> HashMap<&'static str, Opcode> {
+    use Opcode::*;
+    [
+        ("+", Add),
+        ("add", Add),
+        ("-", Sub),
+        ("sub", Sub),
+        ("*", Mul),
+        ("mul", Mul),
+        ("/", Div),
+        ("div", Div),
+        ("=", Eq),
+        ("eq", Eq),
+        ("<", Lt),
+        ("lt", Lt),
+        (">", Gt),
+        ("gt", Gt),
+        ("<=", Le),
+        ("le", Le),
+        (">=", Ge),
+        ("ge", Ge),
+        ("cons", Cons),
+        ("car", Car),
+        ("cdr", Cdr),
+        ("list", List),
+        ("vector", MakeVector),
+        ("vector-ref", VectorRef),
+        ("vector-length", VectorLen),
+        ("bytevector-u8-ref", ByteVecRef),
+        ("bytevector-length", ByteVecLen),
+        ("not", Not),
+        ("nil?", IsNil),
+        ("null?", IsNull),
+        ("pair?", IsPair),
+        ("number?", IsNumber),
+        ("boolean?", IsBoolean),
+        ("symbol?", IsSymbol),
+        ("string?", IsString),
+        ("vector?", IsVector),
+        ("bytevector?", IsByteVec),
+        ("procedure?", IsClosure),
+        ("closure?", IsClosure),
+    ]
+    .into_iter()
+    .collect()
+}
 pub struct Compiler {
     pub insts: Vec<Instruction>,
     pub consts: Vec<ScmValue>,
     pub locals: Vec<Vec<String>>,
     pub frees: Vec<Vec<String>>,
+    pub intrinsic: HashMap<&'static str, Opcode>,
 }
 use crate::vm::Opcode::*;
 #[allow(dead_code)]
@@ -24,6 +76,7 @@ impl Compiler {
             consts: vec![],
             locals: vec![],
             frees: vec![],
+            intrinsic: build_intrisic_map(),
         }
     }
 
@@ -39,37 +92,37 @@ impl Compiler {
         self.consts.iter().position(|v| v == val)
     }
 
-    pub fn compile(&mut self, expr: &Expr) {
+    pub fn compile(&mut self, expr: &Expr) -> Res<()> {
         if let Some(v) = expr_to_const(expr) {
             let idx = self.add_const(v);
             self.insts.push(Instruction::new(Const, idx));
+            Ok(())
         } else {
             #[allow(unused_variables)]
             match expr {
-                Expr::If(if_expr) => {
-                    self.compile_if(if_expr);
-                }
+                Expr::If(if_expr) => self.compile_if(if_expr),
                 Expr::Symbol(s) => {
                     self.compile_symbol(s);
+                    Ok(())
                 }
-                Expr::Apply(apply_expr) => {
-                    self.compile_apply(apply_expr);
-                }
-                Expr::Define(define_expr) => {
-                    self.compile_define(define_expr);
-                }
+                Expr::Apply(apply_expr) => self.compile_apply(apply_expr),
+                Expr::Define(define_expr) => self.compile_define(define_expr),
                 Expr::Nil => {
                     self.insts.push(Instruction::new(Nil, 0));
+                    Ok(())
                 }
                 Expr::Boolean(b) => {
                     self.insts
                         .push(Instruction::new(if *b { True } else { False }, 0));
+                    Ok(())
                 }
                 Expr::Lambda(lambda_expr) => self.compile_lambda(lambda_expr),
                 Expr::Vector(_) | Expr::ByteVec(_) | Expr::Quote(_) => {
                     unreachable!("const-capable expressions should be handled by expr_to_const")
                 }
-                _ => unimplemented!(),
+                _ => Err(EvalError::Reason(
+                    "unsupported expression for vm compiler".to_string(),
+                )),
             }
         }
     }
@@ -80,47 +133,66 @@ impl Compiler {
             then_branch,
             else_branch,
         }: &IfExpr,
-    ) {
-        self.compile(cond);
+    ) -> Res<()> {
+        self.compile(cond)?;
         let jmp_false_idx = self.insts.len();
         self.insts.push(Instruction::new(JmpIfFalse, 0));
-        self.compile(then_branch);
+        self.compile(then_branch)?;
         let jmp_end_idx = self.insts.len();
         self.insts.push(Instruction::new(Jmp, 0));
         self.insts[jmp_false_idx].payload = self.insts.len();
         if let Some(b) = else_branch {
-            self.compile(b);
+            self.compile(b)?;
         } else {
             self.insts.push(Instruction::new(Void, 0));
         }
         self.insts[jmp_end_idx].payload = self.insts.len();
+        Ok(())
     }
-    fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) {
+    fn compile_apply(&mut self, ApplyExpr { func, args }: &ApplyExpr) -> Res<()> {
         if let Expr::Symbol(s) = func
-            && matches!(s.as_str(), "+" | "add")
+            && let Some(op) = self.intrinsic.get(s.as_str()).copied()
         {
+            let payload = if let Some(expected) = op.arity_count() {
+                if expected != args.len() {
+                    return Err(EvalError::Reason(format!(
+                        "intrinsic `{}` expects {} args, got {}",
+                        s,
+                        expected,
+                        args.len()
+                    )));
+                }
+                0
+            } else {
+                args.len()
+            };
+
             for e in args {
-                self.compile(e);
+                self.compile(e)?;
             }
-            self.insts.push(Instruction::new(Add, args.len()));
-            return;
+            self.insts.push(Instruction::new(op, payload));
+            return Ok(());
         }
 
-        self.compile(func);
+        self.compile(func)?;
         for e in args {
-            self.compile(e);
+            self.compile(e)?;
         }
         self.insts.push(Instruction::new(Call, args.len()));
+        Ok(())
     }
-    fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) {
+    fn compile_define(&mut self, DefineExpr { id, value }: &DefineExpr) -> Res<()> {
         if !self.locals.is_empty() {
-            panic!("define in lambda/let is not allowed")
+            return Err(EvalError::Reason(
+                "define in lambda/let is not allowed".to_string(),
+            ));
         }
-        self.compile(value);
+        self.compile(value)?;
         let idx = self.add_const(ScmValue::Symbol(id.clone()));
         self.insts.push(Instruction::new(StoreGlobal, idx));
+        Ok(())
     }
-    fn compile_lambda(&mut self, LambdaExpr { param: args, body }: &LambdaExpr) {
+    fn compile_lambda(&mut self, LambdaExpr { param: args, body }: &LambdaExpr) -> Res<()> {
         let jump_idx = self.insts.len();
         self.insts.push(Instruction::new(Jmp, 0));
 
@@ -128,7 +200,7 @@ impl Compiler {
         self.frees.push(vec![]);
         let ip = self.insts.len();
         let arity = args.len();
-        self.compile(body);
+        self.compile(body)?;
         self.insts.push(Instruction::new(Return, 0));
 
         let over_body_ip = self.insts.len();
@@ -146,6 +218,7 @@ impl Compiler {
         };
         let payload = self.add_const(ScmValue::Closure(closure));
         self.insts.push(Instruction::new(NewClosure, payload));
+        Ok(())
     }
     fn compile_symbol(&mut self, sym: &String) {
         if let Some(current_local) = self.locals.last() {
@@ -200,7 +273,6 @@ fn expr_to_const(expr: &Expr) -> Option<ScmValue> {
         _ => None,
     }
 }
-
 fn sexpr_to_const(sexpr: &Sexpr) -> Option<ScmValue> {
     use crate::value::Value::*;
     match &sexpr.kind {
@@ -265,7 +337,7 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr));
+        compiler.compile(&Expr::If(if_expr)).unwrap();
 
         let expected_instst = expect![
             "[(False 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 9),(Const 2),(Const 3),(Add 2),]"
@@ -302,7 +374,7 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr));
+        compiler.compile(&Expr::If(if_expr)).unwrap();
 
         let expected_insts = expect![
             "[(True 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 9),(Const 2),(Const 3),(Add 2),]"
@@ -332,12 +404,65 @@ mod tests {
         });
 
         let mut compiler = Compiler::new();
-        compiler.compile(&Expr::If(if_expr));
+        compiler.compile(&Expr::If(if_expr)).unwrap();
 
         let expected_insts =
             expect!["[(False 0),(JmpIfFalse 6),(Const 0),(Const 1),(Add 2),(Jmp 7),(Void 0),]"];
         expected_insts.assert_eq(&insts_to_string(&compiler.insts));
         let expected_const = expect!["[Number(Real(Exact(Int(7)))), Number(Real(Exact(Int(8))))]"];
         expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_fixed_arity_intrinsic() {
+        let expr = Expr::Apply(Box::new(ApplyExpr {
+            func: Expr::Symbol("cons".to_string()),
+            args: vec![
+                Expr::Number(Number::from_int(1)),
+                Expr::Number(Number::from_int(2)),
+            ],
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr).unwrap();
+
+        let expected_insts = expect!["[(Const 0),(Const 1),(Cons 0),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect!["[Number(Real(Exact(Int(1)))), Number(Real(Exact(Int(2))))]"];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_non_intrinsic_still_uses_call() {
+        let expr = Expr::Apply(Box::new(ApplyExpr {
+            func: Expr::Symbol("foo".to_string()),
+            args: vec![Expr::Number(Number::from_int(1))],
+        }));
+
+        let mut compiler = Compiler::new();
+        compiler.compile(&expr).unwrap();
+
+        let expected_insts = expect!["[(LoadGlobal 0),(Const 1),(Call 1),]"];
+        expected_insts.assert_eq(&insts_to_string(&compiler.insts));
+        let expected_const = expect!["[Symbol(\"foo\"), Number(Real(Exact(Int(1))))]"];
+        expected_const.assert_eq(&format!("{:?}", compiler.consts));
+    }
+
+    #[test]
+    fn test_compile_intrinsic_arity_mismatch_returns_error() {
+        let expr = Expr::Apply(Box::new(ApplyExpr {
+            func: Expr::Symbol("car".to_string()),
+            args: vec![
+                Expr::Number(Number::from_int(1)),
+                Expr::Number(Number::from_int(2)),
+            ],
+        }));
+
+        let mut compiler = Compiler::new();
+        let err = compiler.compile(&expr).unwrap_err();
+
+        assert_eq!(err.to_string(), "intrinsic `car` expects 1 args, got 2");
+        assert!(compiler.insts.is_empty());
+        assert!(compiler.consts.is_empty());
     }
 }

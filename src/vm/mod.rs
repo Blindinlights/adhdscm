@@ -420,16 +420,14 @@ impl VmCore {
                     }
                 }
                 Eq => {
-                    self.emit_eq()?;
+                    self.eq_impl()?;
                 }
                 op @ (Lt | Gt | Le | Ge) => {
-                    self.emit_order(op)?;
+                    self.order_impl(op)?;
                 }
                 TailCall => {
                     if self.stack.len() < payload + 1 {
-                        return Err(EvalError::Reason(
-                            "stack underflow in TailCall".to_string(),
-                        ));
+                        return Err(EvalError::Reason("stack underflow in TailCall".to_string()));
                     }
                     let call_sp = self.stack.len() - 1 - payload;
                     let callee = self.stack.get(call_sp).cloned().ok_or_else(|| {
@@ -459,7 +457,9 @@ impl VmCore {
                             let ret = func(args)?;
                             self.stack.push(ret);
                             let frame = self.frames.pop().ok_or_else(|| {
-                                EvalError::Reason("stack frame underflow in tailcall builtin".into())
+                                EvalError::Reason(
+                                    "stack frame underflow in tailcall builtin".into(),
+                                )
                             })?;
                             self.ip = frame.ip;
                             self.sp = frame.sp;
@@ -552,7 +552,7 @@ impl VmCore {
 
                 op @ (IsNil | IsNull | IsPair | IsNumber | IsBoolean | IsSymbol | IsString
                 | IsVector | IsByteVec | IsClosure) => {
-                    self.emit_is_type(op)?;
+                    self.is_type_impl(op)?;
                 }
             }
         }
@@ -583,7 +583,7 @@ impl VmCore {
         self.globals
     }
 
-    fn emit_eq(&mut self) -> Res<()> {
+    fn eq_impl(&mut self) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
         let lhs = self.pop_stack("Cmp lhs")?;
         if std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs) {
@@ -594,7 +594,7 @@ impl VmCore {
             Ok(())
         }
     }
-    fn emit_order(&mut self, op: Opcode) -> Res<()> {
+    fn order_impl(&mut self, op: Opcode) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
         let lhs = self.pop_stack("Cmp lhs")?;
         let ScmValue::Number(lhs) = lhs else {
@@ -621,7 +621,7 @@ impl VmCore {
         self.stack.push(ScmValue::Boolean(res));
         Ok(())
     }
-    fn emit_is_type(&mut self, op: Opcode) -> Res<()> {
+    fn is_type_impl(&mut self, op: Opcode) -> Res<()> {
         use Opcode::*;
 
         let value = self.pop_stack("IsType")?;

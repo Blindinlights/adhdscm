@@ -351,6 +351,12 @@ mod tests {
     }
 
     #[test]
+    fn test_apply() {
+        let sexpr = parse_one("(cons a b)").unwrap();
+        let ast = super::parse_ast(&sexpr).unwrap();
+        assert!(matches!(ast, super::Expr::Apply(_)))
+    }
+    #[test]
     fn test_if_with_else() {
         let sexpr = parse_one("(if (> x 0) 1 2)").unwrap();
         let ast = super::parse_ast(&sexpr).unwrap();

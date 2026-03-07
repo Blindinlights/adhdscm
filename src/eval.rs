@@ -53,7 +53,7 @@ fn quote_to_value(sexpr: &Sexpr) -> Result<Value, EvalError> {
 
 fn eval_vm_expr(expr: &Expr, state: &mut EvalState) -> Result<Value, EvalError> {
     let entry_ip = state.compiler.insts.len();
-    state.compiler.compile(expr);
+    state.compiler.compile(expr)?;
     state.compiler.insts.push(Instruction::new(Opcode::Halt, 0));
 
     let mut vm = VmCore::with_state(
@@ -546,6 +546,6 @@ mod tests {
         assert!(err.to_string().contains("not a function"));
 
         let err = eval("(car)").unwrap_err();
-        assert!(err.to_string().contains("arity error"));
+        assert_eq!(err.to_string(), "intrinsic `car` expects 1 args, got 0");
     }
 }
