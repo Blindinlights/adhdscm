@@ -1,13 +1,13 @@
 pub mod compiler;
 pub mod opcode;
-use std::{collections::HashMap, fmt::Display, rc::Rc};
+use std::{cell::RefCell, collections::HashMap, fmt::Display, rc::Rc};
 
 use num_traits::ToPrimitive;
 
 use crate::{
     error::EvalError,
     num::{ExactReal, Number, Real},
-    value::{self, Closure, ScmValue},
+    value::{self, BindingCell, Closure, ScmValue},
     vm::opcode::Opcode,
 };
 
@@ -15,18 +15,20 @@ type Res<T> = Result<T, EvalError>;
 #[allow(dead_code)]
 pub struct VmCore {
     /// constant map
-    constmap: Vec<ScmValue>,
+    pub constmap: Vec<ScmValue>,
 
     /// instructions
-    insts: Vec<Instruction>,
+    pub insts: Vec<Instruction>,
 
     /// 全局变量
-    globals: HashMap<String, ScmValue>,
-    ip: usize,
-    sp: usize,
-    stack: Vec<ScmValue>,
-    frames: Vec<StackFrame>,
-    upvalues: Option<Rc<Vec<ScmValue>>>,
+    pub globals: HashMap<String, ScmValue>,
+    pub ip: usize,
+    pub sp: usize,
+    pub stack: Vec<ScmValue>,
+    pub locals: Vec<BindingCell>,
+    pub frames: Vec<StackFrame>,
+    pub captures: Vec<BindingCell>,
+    pub upvalues: Option<Rc<Vec<BindingCell>>>,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct Instruction {
@@ -48,9 +50,14 @@ impl Display for Instruction {
 pub struct StackFrame {
     ip: usize,
     sp: usize,
-    upvalues: Option<Rc<Vec<ScmValue>>>,
+    locals: Vec<BindingCell>,
+    upvalues: Option<Rc<Vec<BindingCell>>>,
 }
 impl VmCore {
+    fn new_binding(value: ScmValue) -> BindingCell {
+        Rc::new(RefCell::new(value))
+    }
+
     fn pop_stack(&mut self, context: &str) -> Res<ScmValue> {
         self.stack
             .pop()
@@ -93,6 +100,20 @@ impl VmCore {
             expected: "exact non-negative integer",
             got: number.to_string(),
         })
+    }
+
+    fn symbol_name(&self, payload: usize, context: &'static str) -> Res<String> {
+        let sym = self.constmap.get(payload).ok_or_else(|| {
+            EvalError::Reason(format!("const payload out of bounds: {}", payload))
+        })?;
+        if let ScmValue::Symbol(s) = sym {
+            Ok(s.clone())
+        } else {
+            Err(EvalError::Reason(format!(
+                "{} payload is not a symbol",
+                context
+            )))
+        }
     }
 
     pub fn run(&mut self) -> Res<ScmValue> {
@@ -199,35 +220,27 @@ impl VmCore {
                     }
                 }
                 StoreGlobal => {
-                    let sym = self.constmap.get(payload).ok_or_else(|| {
-                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
-                    })?;
-                    let symbol = if let ScmValue::Symbol(s) = sym {
-                        s.clone()
-                    } else {
-                        return Err(EvalError::Reason(
-                            "StoreGlobal payload is not a symbol".to_string(),
-                        ));
-                    };
+                    let symbol = self.symbol_name(payload, "StoreGlobal")?;
                     let v = self.pop_stack("StoreGlobal")?;
                     self.globals.insert(symbol, v);
                 }
+                SetGlobal => {
+                    let symbol = self.symbol_name(payload, "SetGlobal")?;
+                    let v = self.pop_stack("SetGlobal")?;
+                    let slot = self
+                        .globals
+                        .get_mut(&symbol)
+                        .ok_or_else(|| EvalError::UndefinedSymbol(symbol.clone()))?;
+                    *slot = v;
+                }
                 LoadGlobal => {
-                    let sym = self.constmap.get(payload).ok_or_else(|| {
-                        EvalError::Reason(format!("const payload out of bounds: {}", payload))
-                    })?;
-                    if let ScmValue::Symbol(s) = sym {
-                        let v = self
-                            .globals
-                            .get(s)
-                            .cloned()
-                            .ok_or_else(|| EvalError::UndefinedSymbol(s.clone()))?;
-                        self.stack.push(v);
-                    } else {
-                        return Err(EvalError::Reason(
-                            "LoadGlobal payload is not a symbol".to_string(),
-                        ));
-                    }
+                    let symbol = self.symbol_name(payload, "LoadGlobal")?;
+                    let v = self
+                        .globals
+                        .get(&symbol)
+                        .cloned()
+                        .ok_or_else(|| EvalError::UndefinedSymbol(symbol.clone()))?;
+                    self.stack.push(v);
                 }
                 Call => {
                     if self.stack.len() < payload + 1 {
@@ -245,6 +258,7 @@ impl VmCore {
                                 arity,
                                 ip,
                                 upvalues,
+                                slot,
                                 ..
                             } = closure;
                             if payload != arity {
@@ -256,10 +270,15 @@ impl VmCore {
                             let frame = StackFrame {
                                 ip: self.ip,
                                 sp: self.sp,
+                                locals: std::mem::take(&mut self.locals),
                                 upvalues: self.upvalues.take(),
                             };
+                            let args = self.stack[(call_sp + 1)..].to_vec();
                             self.upvalues = upvalues.clone();
                             self.frames.push(frame);
+                            self.locals = args.into_iter().map(Self::new_binding).collect();
+                            self.locals
+                                .resize_with(slot, || Self::new_binding(ScmValue::default()));
                             self.sp = call_sp;
                             self.ip = ip;
                         }
@@ -283,32 +302,56 @@ impl VmCore {
                     self.stack.truncate(self.sp);
                     self.ip = frame.ip;
                     self.sp = frame.sp;
+                    self.locals = frame.locals;
                     self.upvalues = frame.upvalues;
                     self.stack.push(ret_v);
                 }
                 LoadLocal => {
-                    let idx = self.sp + payload + 1;
-                    let v = self.stack.get(idx).cloned().ok_or_else(|| {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
                         EvalError::Reason("local index out of bounds".to_string())
                     })?;
-                    self.stack.push(v);
+                    self.stack.push(slot.borrow().clone());
                 }
                 StoreLocal => {
                     let v = self.pop_stack("StoreLocal")?;
-                    let idx = self.sp + payload + 1;
-                    let slot = self.stack.get_mut(idx).ok_or_else(|| {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
                         EvalError::Reason("local index out of bounds".to_string())
                     })?;
-                    *slot = v;
+                    *slot.borrow_mut() = v;
+                }
+                CaptureLocal => {
+                    let slot = self.locals.get(payload).ok_or_else(|| {
+                        EvalError::Reason("local index out of bounds".to_string())
+                    })?;
+                    self.captures.push(slot.clone());
                 }
                 LoadUpValue => {
                     let upvalues = self.upvalues.as_ref().ok_or_else(|| {
                         EvalError::Reason("no upvalues in current frame".to_string())
                     })?;
-                    let v = upvalues.get(payload).cloned().ok_or_else(|| {
+                    let v = upvalues.get(payload).ok_or_else(|| {
                         EvalError::Reason("upvalue index out of bounds".to_string())
                     })?;
-                    self.stack.push(v);
+                    self.stack.push(v.borrow().clone());
+                }
+                StoreUpValue => {
+                    let v = self.pop_stack("StoreUpValue")?;
+                    let upvalues = self.upvalues.as_ref().ok_or_else(|| {
+                        EvalError::Reason("no upvalues in current frame".to_string())
+                    })?;
+                    let slot = upvalues.get(payload).ok_or_else(|| {
+                        EvalError::Reason("upvalue index out of bounds".to_string())
+                    })?;
+                    *slot.borrow_mut() = v;
+                }
+                CaptureUpValue => {
+                    let upvalues = self.upvalues.as_ref().ok_or_else(|| {
+                        EvalError::Reason("no upvalues in current frame".to_string())
+                    })?;
+                    let slot = upvalues.get(payload).ok_or_else(|| {
+                        EvalError::Reason("upvalue index out of bounds".to_string())
+                    })?;
+                    self.captures.push(slot.clone());
                 }
                 NewClosure => {
                     let v = self
@@ -322,13 +365,19 @@ impl VmCore {
                         arity,
                         ip,
                         up_counts,
+                        slot,
                         ..
                     }) = v
                     {
                         let mut upvalues = vec![];
 
                         for _ in 0..up_counts {
-                            upvalues.push(self.pop_stack("NewClosure")?);
+                            let slot = if let Some(slot) = self.captures.pop() {
+                                slot
+                            } else {
+                                Self::new_binding(self.pop_stack("NewClosure")?)
+                            };
+                            upvalues.push(slot);
                         }
                         upvalues.reverse();
                         let v = ScmValue::Closure(Closure {
@@ -336,6 +385,7 @@ impl VmCore {
                             ip,
                             upvalues: Some(Rc::new(upvalues)),
                             up_counts,
+                            slot,
                         });
                         self.stack.push(v);
                     } else {
@@ -420,16 +470,14 @@ impl VmCore {
                     }
                 }
                 Eq => {
-                    self.emit_eq()?;
+                    self.eq_impl()?;
                 }
                 op @ (Lt | Gt | Le | Ge) => {
-                    self.emit_order(op)?;
+                    self.order_impl(op)?;
                 }
                 TailCall => {
                     if self.stack.len() < payload + 1 {
-                        return Err(EvalError::Reason(
-                            "stack underflow in TailCall".to_string(),
-                        ));
+                        return Err(EvalError::Reason("stack underflow in TailCall".to_string()));
                     }
                     let call_sp = self.stack.len() - 1 - payload;
                     let callee = self.stack.get(call_sp).cloned().ok_or_else(|| {
@@ -441,6 +489,7 @@ impl VmCore {
                                 arity,
                                 ip,
                                 upvalues,
+                                slot,
                                 ..
                             } = closure;
                             if payload != arity {
@@ -449,7 +498,11 @@ impl VmCore {
                                     got: payload,
                                 });
                             }
+                            let args = self.stack[(call_sp + 1)..].to_vec();
                             self.stack.drain(self.sp..call_sp);
+                            self.locals = args.into_iter().map(Self::new_binding).collect();
+                            self.locals
+                                .resize_with(slot, || Self::new_binding(ScmValue::default()));
                             self.ip = ip;
                             self.upvalues = upvalues.clone();
                         }
@@ -459,22 +512,19 @@ impl VmCore {
                             let ret = func(args)?;
                             self.stack.push(ret);
                             let frame = self.frames.pop().ok_or_else(|| {
-                                EvalError::Reason("stack frame underflow in tailcall builtin".into())
+                                EvalError::Reason(
+                                    "stack frame underflow in tailcall builtin".into(),
+                                )
                             })?;
                             self.ip = frame.ip;
                             self.sp = frame.sp;
+                            self.locals = frame.locals;
                             self.upvalues = frame.upvalues;
                         }
                         other => {
                             return Err(EvalError::NotAFunction(other.to_string()));
                         }
                     }
-                }
-                CallBuiltin => {
-                    return Err(EvalError::Reason(format!(
-                        "opcode not implemented: {}",
-                        inst.op
-                    )));
                 }
                 List => {
                     let mut list = ScmValue::Nil;
@@ -552,13 +602,13 @@ impl VmCore {
 
                 op @ (IsNil | IsNull | IsPair | IsNumber | IsBoolean | IsSymbol | IsString
                 | IsVector | IsByteVec | IsClosure) => {
-                    self.emit_is_type(op)?;
+                    self.is_type_impl(op)?;
                 }
             }
         }
     }
     pub fn new(insts: Vec<Instruction>, constmap: Vec<ScmValue>) -> Self {
-        Self::with_state(insts, constmap, HashMap::new(), 0)
+        Self::with_state(insts, constmap, HashMap::new(), 0, 0)
     }
 
     pub fn with_state(
@@ -566,6 +616,7 @@ impl VmCore {
         constmap: Vec<ScmValue>,
         globals: HashMap<String, ScmValue>,
         ip: usize,
+        slots: usize,
     ) -> Self {
         Self {
             constmap,
@@ -573,7 +624,11 @@ impl VmCore {
             ip,
             sp: 0,
             stack: vec![],
+            locals: (0..slots)
+                .map(|_| Self::new_binding(Default::default()))
+                .collect(),
             frames: vec![],
+            captures: vec![],
             globals,
             upvalues: None,
         }
@@ -583,18 +638,14 @@ impl VmCore {
         self.globals
     }
 
-    fn emit_eq(&mut self) -> Res<()> {
+    fn eq_impl(&mut self) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
         let lhs = self.pop_stack("Cmp lhs")?;
-        if std::mem::discriminant(&lhs) == std::mem::discriminant(&rhs) {
-            Err(EvalError::new_type_error(&lhs, &lhs))
-        } else {
-            let val = ScmValue::Boolean(lhs == rhs);
-            self.stack.push(val);
-            Ok(())
-        }
+        let val = ScmValue::Boolean(lhs == rhs);
+        self.stack.push(val);
+        Ok(())
     }
-    fn emit_order(&mut self, op: Opcode) -> Res<()> {
+    fn order_impl(&mut self, op: Opcode) -> Res<()> {
         let rhs = self.pop_stack("Cmp rhs")?;
         let lhs = self.pop_stack("Cmp lhs")?;
         let ScmValue::Number(lhs) = lhs else {
@@ -621,7 +672,7 @@ impl VmCore {
         self.stack.push(ScmValue::Boolean(res));
         Ok(())
     }
-    fn emit_is_type(&mut self, op: Opcode) -> Res<()> {
+    fn is_type_impl(&mut self, op: Opcode) -> Res<()> {
         use Opcode::*;
 
         let value = self.pop_stack("IsType")?;
@@ -734,6 +785,7 @@ mod tests {
             ip: 7,
             upvalues: None,
             up_counts: 0,
+            slot: 2,
         };
         let consts = vec![
             ScmValue::Symbol("f".into()),
@@ -872,6 +924,7 @@ mod tests {
             ip: 5,
             upvalues: None,
             up_counts: 2,
+            slot: 0,
         };
         let consts = build_consts(vec![
             ScmValue::Number(Number::from_int(3)),
@@ -899,6 +952,7 @@ mod tests {
             ip: 4,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(closure),
@@ -929,12 +983,14 @@ mod tests {
             ip: 4,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let g = Closure {
             arity: 1,
             ip: 7,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(f),
@@ -983,12 +1039,14 @@ mod tests {
             ip: 3,
             upvalues: None,
             up_counts: 0,
+            slot: 0,
         };
         let f = Closure {
             arity: 2,
             ip: 8,
             upvalues: None,
             up_counts: 0,
+            slot: 2,
         };
         let consts = build_consts(vec![
             ScmValue::Closure(wrapper),
@@ -1018,12 +1076,14 @@ mod tests {
             ip: 3,
             upvalues: None,
             up_counts: 0,
+            slot: 0,
         };
         let g = Closure {
             arity: 1,
             ip: 5,
             upvalues: None,
             up_counts: 0,
+            slot: 1,
         };
         let consts = build_consts(vec![ScmValue::Closure(f), ScmValue::Closure(g)]);
 

@@ -60,6 +60,11 @@ pub enum Opcode {
     /// Stack: `.. value -> ..`
     /// Payload: constant pool index of a symbol.
     StoreGlobal,
+    /// Pop a value and update an existing global binding.
+    ///
+    /// Stack: `.. value -> ..`
+    /// Payload: constant pool index of a symbol.
+    SetGlobal,
     /// Load a local variable from the current frame.
     ///
     /// Stack: `.. -> .. value`
@@ -70,11 +75,26 @@ pub enum Opcode {
     /// Stack: `.. value -> ..`
     /// Payload: local slot index relative to the current frame.
     StoreLocal,
+    /// Capture a local binding cell for closure creation.
+    ///
+    /// Stack: unchanged.
+    /// Payload: local slot index relative to the current frame.
+    CaptureLocal,
     /// Load a captured upvalue from the current closure.
     ///
     /// Stack: `.. -> .. value`
     /// Payload: upvalue index in the closure environment.
     LoadUpValue,
+    /// Pop a value and store it into a captured upvalue cell.
+    ///
+    /// Stack: `.. value -> ..`
+    /// Payload: upvalue index in the closure environment.
+    StoreUpValue,
+    /// Capture an upvalue binding cell for closure creation.
+    ///
+    /// Stack: unchanged.
+    /// Payload: upvalue index in the closure environment.
+    CaptureUpValue,
 
     /// Jump unconditionally to an instruction index.
     ///
@@ -312,4 +332,37 @@ pub enum Opcode {
     /// Stack: `.. -> .. nil`
     /// Payload: unused.
     Nil,
+}
+impl Opcode {
+    pub fn arity_count(&self) -> Option<usize> {
+        use Opcode::*;
+
+        match self {
+            Eq | Lt | Gt | Le | Ge | Cons | VectorRef | ByteVecRef => Some(2),
+            Car | Cdr | VectorLen | ByteVecLen | Not | IsNil | IsNull | IsPair | IsNumber
+            | IsBoolean | IsSymbol | IsString | IsVector | IsByteVec | IsClosure => Some(1),
+            Add | Sub | Mul | Div | List | MakeVector | Call | TailCall => None,
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Opcode;
+
+    #[test]
+    fn test_opcode_arity_count_for_fixed_arity_builtins() {
+        assert_eq!(Opcode::Cons.arity_count(), Some(2));
+        assert_eq!(Opcode::Car.arity_count(), Some(1));
+        assert_eq!(Opcode::IsVector.arity_count(), Some(1));
+    }
+
+    #[test]
+    fn test_opcode_arity_count_returns_none_for_variadic_and_non_builtin_ops() {
+        assert_eq!(Opcode::Add.arity_count(), None);
+        assert_eq!(Opcode::List.arity_count(), None);
+        assert_eq!(Opcode::Call.arity_count(), None);
+        assert_eq!(Opcode::Const.arity_count(), None);
+    }
 }
